@@ -1,0 +1,21 @@
+# Build output
+bin/
+dist/
+node_modules/
+target/
+
+# Local runs of the engine
+work/
+*.db
+*.sqlite
+
+# Secrets
+.env*
+!.env.example
+*.key
+*.pem
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/

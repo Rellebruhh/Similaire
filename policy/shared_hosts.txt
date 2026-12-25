@@ -1,0 +1,68 @@
+# Hosts where strangers share one domain. A threat list naming the bare host is ignored here, because one bad page
+# must not condemn everyone else on it (Phishing.Database listed sites.google.com on 2026-12-25).
+# A listed subdomain such as bad.github.io still counts, and so does a listed page at or below an app's own link.
+
+# Code hosting
+bitbucket.org
+codeberg.org
+github.com
+gitlab.com
+huggingface.co
+npmjs.com
+pypi.org
+raw.githubusercontent.com
+sourceforge.net
+
+# Sites and apps published by anyone
+blogspot.com
+docs.google.com
+firebaseapp.com
+fly.dev
+framer.app
+framer.website
+github.io
+gitlab.io
+herokuapp.com
+hf.space
+itch.io
+medium.com
+netlify.app
+notion.site
+onrender.com
+pages.dev
+railway.app
+replit.app
+sites.google.com
+streamlit.app
+substack.com
+telegra.ph
+vercel.app
+web.app
+webflow.io
+wixsite.com
+wordpress.com
+workers.dev
+
+# File sharing and cloud storage
+amazonaws.com
+archive.org
+blob.core.windows.net
+cdn.discordapp.com
+cloudfront.net
+discord.com
+drive.google.com
+dropbox.com
+googleusercontent.com
+mediafire.com
+mega.nz
+onedrive.live.com
+
+# Stores and media
+addons.mozilla.org
+apps.apple.com
+apps.microsoft.com
+chromewebstore.google.com
+google.com
+microsoft.com
+play.google.com
+youtube.com

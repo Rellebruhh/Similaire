@@ -1,0 +1,27 @@
+# cargo-deny: known vulnerabilities, licences compatible with AGPL-3.0-only, and crates.io as the only source.
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
+unused-allowed-license = "allow"
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# The engine judges text from strangers, so it must not be able to talk to anyone.
+deny = [
+  { crate = "curl-sys" },
+  { crate = "hyper" },
+  { crate = "mio" },
+  { crate = "socket2" },
+  { crate = "tokio" },
+  { crate = "ureq" },
+]
+
+[sources]
+unknown-git = "deny"
+unknown-registry = "deny"

@@ -1,0 +1,28 @@
+name: Report a listing
+description: An app in the catalog looks dangerous, fake, wrong or should not be listed.
+title: "Listing: "
+body:
+  - type: markdown
+    attributes:
+      value: Please don't paste the app's link. The entry ID or name is enough, and it keeps others from clicking it.
+  - type: input
+    id: entry
+    attributes:
+      label: Entry ID or name
+    validations:
+      required: true
+  - type: dropdown
+    id: problem
+    attributes:
+      label: What is wrong?
+      options:
+        - It is malware, phishing or a scam
+        - It pretends to be another app
+        - The details are wrong or out of date
+        - It is my app and I want it removed
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What did you see?

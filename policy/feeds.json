@@ -1,0 +1,27 @@
+[
+  {
+    "name": "cert-pl",
+    "kind": "domains",
+    "url": "https://hole.cert.pl/domains/v2/domains.txt",
+    "min_entries": 50000,
+    "required": true,
+    "terms": "Any purpose, attribution not required: https://cert.pl/en/warning-list/"
+  },
+  {
+    "name": "phishing-database",
+    "kind": "domains",
+    "manifest_url": "https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/refs/heads/master/phishing-domains-ACTIVE/phishing-domains-ACTIVE.manifest.txt",
+    "min_entries": 150000,
+    "required": true,
+    "terms": "MIT: https://github.com/Phishing-Database/Phishing.Database/blob/master/LICENSE"
+  },
+  {
+    "name": "urlhaus",
+    "kind": "urls",
+    "url": "https://urlhaus-api.abuse.ch/v2/files/exports/{key}/recent.csv",
+    "key_env": "URLHAUS_AUTH_KEY",
+    "min_entries": 1000,
+    "required": true,
+    "terms": "Free for not-for-profit use with a personal key. Look up only, never republish: https://abuse.ch/terms-of-use/"
+  }
+]

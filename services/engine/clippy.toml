@@ -1,0 +1,15 @@
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+allow-unwrap-in-tests = true
+
+# The engine has no network access and never reads the clock: the time is passed in, so any run can be replayed.
+disallowed-methods = [
+  { path = "std::time::Instant::now", reason = "pass the time in" },
+  { path = "std::time::SystemTime::now", reason = "pass the time in" },
+]
+disallowed-types = [
+  { path = "std::net::TcpListener", reason = "the engine has no network access" },
+  { path = "std::net::TcpStream", reason = "the engine has no network access" },
+  { path = "std::net::UdpSocket", reason = "the engine has no network access" },
+]

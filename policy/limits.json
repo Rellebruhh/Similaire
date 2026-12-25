@@ -1,0 +1,15 @@
+{
+  "cooling_off_days": 30,
+  "min_owner_age_days": 90,
+  "hn_min_points": 10,
+  "hn_window_days": 365,
+  "github_min_stars": 50,
+  "github_pushed_within_days": 365,
+  "github_max_pages_per_topic": 5,
+  "max_new_per_run": 500,
+  "max_removed_ratio": 0.2,
+  "max_name_chars": 80,
+  "max_tagline_chars": 200,
+  "max_tags": 20,
+  "skip_topics": ["awesome", "awesome-list", "tutorial", "course", "boilerplate", "template", "starter-kit", "dataset", "interview", "roadmap", "dotfiles"]
+}
