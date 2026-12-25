@@ -3,6 +3,12 @@
 //! This crate has no network, clock or file access. Callers pass everything in, so the same input always gives the
 //! same catalog and every decision can be replayed in a test.
 
+pub mod link;
+pub mod text;
+
+pub use link::{BadLink, Link, parse_link};
+pub use text::{clean_line, hides_text, matchable};
+
 /// Version of the files described by `schema/app.schema.json` and `schema/manifest.schema.json`.
 pub const SCHEMA_VERSION: u32 = 1;
 
