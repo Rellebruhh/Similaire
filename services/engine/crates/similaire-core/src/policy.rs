@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 
+use crate::link::schema_path_char;
 use crate::text::matchable;
 
 /// The text of every policy file, as read from disk by the caller.
@@ -31,6 +32,16 @@ pub enum PolicyError {
     DuplicateSource(String),
     #[error("policy/categories.json: {0:?} is not a usable category slug")]
     BadCategorySlug(String),
+    #[error("policy/categories.json: {0:?} appears twice")]
+    DuplicateCategory(String),
+    #[error(
+        "policy/{file}, line {line}: {text:?} is not a key (write it like github.com/owner/repo)"
+    )]
+    BadKeyLine {
+        file: &'static str,
+        line: usize,
+        text: String,
+    },
 }
 
 /// `policy/limits.json`. Every field is required and none may be added without a matching change here, so a
@@ -65,6 +76,10 @@ pub struct Source {
     /// A person looks at everything this source lists, so its apps skip the age rule.
     #[serde(default)]
     pub reviewed: bool,
+    /// Anyone can change what this source says, so it names an app before an older page does, but it never speaks
+    /// for it.
+    #[serde(default)]
+    pub edited_by_many: bool,
 }
 
 /// One entry of `policy/categories.json`.
@@ -89,17 +104,55 @@ pub struct Policy {
     pub(crate) keywords: Vec<Vec<String>>,
     pub(crate) blocked_links: Vec<String>,
     pub(crate) shared_hosts: HashSet<String>,
+    /// The topics and labels of each category in lower case, in the order of `categories`.
+    pub(crate) category_topics: Vec<HashSet<String>>,
     allow: HashSet<String>,
+    /// In lower case.
     deny: HashSet<String>,
     rank: HashMap<String, usize>,
 }
 
-/// The lines of a list file: trimmed, lower case, without blanks and `#` comments.
+/// The lines of a list file: trimmed, without blanks and `#` comments.
 pub(crate) fn list_lines(text: &str) -> impl Iterator<Item = String> + '_ {
     text.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(str::to_lowercase)
+        .map(str::to_owned)
+}
+
+/// The lines of `allow.txt` or `deny.txt`. Each must be a key as the schema writes it, so a line that could never
+/// match is an error instead of a takedown that silently does nothing.
+fn key_lines(file: &'static str, text: &str) -> Result<Vec<String>, PolicyError> {
+    let mut keys = Vec::new();
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if !is_key(line) {
+            return Err(PolicyError::BadKeyLine {
+                file,
+                line: i + 1,
+                text: line.to_owned(),
+            });
+        }
+        keys.push(line.to_owned());
+    }
+    Ok(keys)
+}
+
+/// A host in lower case, and after it a path of the characters the schema allows. No scheme, no trailing slash.
+fn is_key(line: &str) -> bool {
+    let (host, tail) = line
+        .split_once('/')
+        .map_or((line, None), |(h, t)| (h, Some(t)));
+    !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-'))
+        && tail.is_none_or(|t| !t.is_empty() && t.chars().all(schema_path_char))
+        && !line.ends_with('/')
+        && line.chars().count() <= 512
 }
 
 /// Letters, digits and single dashes: what the schema accepts for a source kind or a category.
@@ -133,11 +186,20 @@ impl Policy {
                 return Err(PolicyError::DuplicateSource(source.name.clone()));
             }
         }
+        let mut slugs = HashSet::new();
         for category in &categories {
             if !is_slug(&category.slug) || category.slug == "uncategorized" {
                 return Err(PolicyError::BadCategorySlug(category.slug.clone()));
             }
+            if !slugs.insert(category.slug.as_str()) {
+                return Err(PolicyError::DuplicateCategory(category.slug.clone()));
+            }
         }
+        let allow: HashSet<String> = key_lines("allow.txt", files.allow)?.into_iter().collect();
+        let deny: HashSet<String> = key_lines("deny.txt", files.deny)?
+            .into_iter()
+            .map(|k| k.to_lowercase())
+            .collect();
 
         // `matchable` turns a dash into a space, so a phrase like `free v-bucks` only matches if both sides went
         // through it.
@@ -160,18 +222,32 @@ impl Policy {
             })
             .collect();
 
+        let category_topics = categories
+            .iter()
+            .map(|c| {
+                c.topics
+                    .iter()
+                    .chain(&c.labels)
+                    .map(|t| t.to_lowercase())
+                    .collect()
+            })
+            .collect();
+
         Ok(Policy {
             limits,
             sources,
             categories,
             lures,
             keywords,
-            blocked_links: list_lines(files.blocked_links).collect(),
+            blocked_links: list_lines(files.blocked_links)
+                .map(|l| l.to_lowercase())
+                .collect(),
             shared_hosts: list_lines(files.shared_hosts)
                 .filter_map(|h| crate::threat::host_name(&h))
                 .collect(),
-            allow: list_lines(files.allow).collect(),
-            deny: list_lines(files.deny).collect(),
+            category_topics,
+            allow,
+            deny,
             rank,
         })
     }
@@ -188,14 +264,38 @@ impl Policy {
             .is_some_and(|s| s.reviewed)
     }
 
-    /// A maintainer cleared this key in `allow.txt`.
+    /// A maintainer cleared exactly this key in `allow.txt`.
     pub fn allows(&self, key: &str) -> bool {
         self.allow.contains(key)
     }
 
-    /// A maintainer put this key in `deny.txt`.
+    /// A line of `deny.txt` covers its own address and everything below it, in any capitals: the key itself, keys
+    /// that go on with `/`, `?` or `#`, and, for a bare host that is not a shared platform, every subdomain.
     pub fn denies(&self, key: &str) -> bool {
-        self.deny.contains(key)
+        let key = key.to_lowercase();
+        let host_end = key.find(['/', '?', '#']).unwrap_or(key.len());
+        let at_boundary = key
+            .char_indices()
+            .filter(|(_, c)| matches!(c, '/' | '?' | '#'))
+            .filter_map(|(i, _)| key.get(..i));
+        if self.deny.contains(&key) || at_boundary.into_iter().any(|p| self.deny.contains(p)) {
+            return true;
+        }
+        let mut host = key.get(..host_end).unwrap_or_default();
+        while let Some((_, parent)) = host.split_once('.') {
+            if self.deny.contains(parent) && !self.shared_hosts.contains(parent) {
+                return true;
+            }
+            host = parent;
+        }
+        false
+    }
+
+    /// True for a source that anyone can edit, such as Wikidata.
+    pub fn is_edited_by_many(&self, source: &str) -> bool {
+        self.source_rank(source)
+            .and_then(|i| self.sources.get(i))
+            .is_some_and(|s| s.edited_by_many)
     }
 
     /// The `host/path-prefix` entries from `blocked_links.txt`, for `parse_link`.
@@ -273,16 +373,17 @@ mod tests {
     }
 
     #[test]
-    fn list_files_skip_comments_and_blanks_and_ignore_case() {
+    fn list_files_skip_comments_and_blanks() {
         let mut f = files(LIMITS, SOURCES, CATEGORIES);
-        f.allow = "# note\n\n  GitHub.com/Owner/Repo \n";
-        f.deny = "github.com/x/y";
+        f.allow = "# note\n\n  github.com/owner/repo \n";
+        f.deny = "github.com/x/y\nhuggingface.co/spaces/Evil/Drainer";
         f.lures = "# note\nFree V-Bucks\n\n";
         f.shared_hosts = "# c\nWWW.Example.com.\n";
         let policy = Policy::parse(&f).unwrap();
         assert!(policy.allows("github.com/owner/repo"));
         assert!(!policy.allows("github.com/x/y"));
         assert!(policy.denies("github.com/x/y"));
+        assert!(policy.denies("huggingface.co/spaces/evil/drainer"));
         assert_eq!(policy.lures, vec!["free v bucks"]);
         assert!(policy.shared_hosts.contains("example.com"));
     }

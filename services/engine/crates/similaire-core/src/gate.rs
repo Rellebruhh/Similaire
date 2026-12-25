@@ -49,6 +49,20 @@ pub enum Reason {
     UnverifiedRepo,
 }
 
+/// Whether a key in `allow.txt` clears this reason. It never clears a threat listing, a bad link, a takedown, a repo
+/// that is gone or one nobody looked up.
+pub fn allow_clears(reason: Reason) -> bool {
+    matches!(
+        reason,
+        Reason::TooNew
+            | Reason::OwnerTooNew
+            | Reason::LureText
+            | Reason::HiddenText
+            | Reason::LookalikeHost
+            | Reason::Delisted
+    )
+}
+
 /// What earlier runs know of a key.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Known {
@@ -60,7 +74,7 @@ pub struct Known {
 pub struct Judged {
     /// `None` when no usable key could be made from the listings.
     pub key: Option<String>,
-    /// `Some` exactly when `reasons` is empty.
+    /// `Some` when `reasons` is empty, except for a group made only of lookups, which never gets an entry.
     pub entry: Option<Entry>,
     pub reasons: BTreeSet<Reason>,
 }
@@ -122,58 +136,59 @@ pub fn candidate_key(candidate: &Candidate, policy: &Policy) -> Option<String> {
     (key.chars().count() <= SCHEMA_MAX_KEY).then_some(key)
 }
 
-/// A listing with its links read once.
+/// A usable listing with its links read once. A listing is usable when its source name and address fit the schema
+/// and its main link is accepted.
 struct Listing<'a> {
     c: &'a Candidate,
     /// Where the source sits in `sources.json`. A source nobody has heard of is last.
     rank: usize,
-    key: Option<String>,
-    /// `repo_url`, or `url` when there is none. `None` when it can't be used.
-    main: Option<Link>,
-    /// The `repo_url`, when there is one and it can be used.
+    key: String,
+    /// `repo_url`, or `url` when there is none.
+    main: Link,
+    /// The `repo_url`, when there is one.
     repo: Option<Link>,
-    /// The `url` of a listing that also has a `repo_url`. A bad one is only ignored.
+    /// The `url` of a listing that also has a `repo_url`, unless it is refused or on a host that no longer resolves
+    /// (anyone could register that name). A bad one is only ignored.
     homepage: Option<Link>,
 }
 
 impl<'a> Listing<'a> {
-    fn new(c: &'a Candidate, policy: &Policy) -> Self {
+    fn new(c: &'a Candidate, policy: &Policy, threats: &Threats) -> Option<Self> {
         let read = |raw: &Option<String>| {
             raw.as_deref()
                 .and_then(|raw| parse_link(raw, policy.blocked_links()).ok())
         };
+        if !is_slug(&c.source) || !fits_https(&c.source_url) {
+            return None;
+        }
         let repo = read(&c.repo_url);
         let (main, homepage) = if c.repo_url.is_some() {
-            (repo.clone(), read(&c.url))
+            let homepage = read(&c.url).filter(|h| !threats.is_gone_host(&h.host));
+            (repo.clone()?, homepage)
         } else {
-            (read(&c.url), None)
+            (read(&c.url)?, None)
         };
-        Listing {
+        Some(Listing {
             c,
             rank: policy.source_rank(&c.source).unwrap_or(usize::MAX),
-            key: candidate_key(c, policy),
+            key: candidate_key(c, policy)?,
             main,
             repo,
             homepage,
-        }
+        })
     }
 
-    /// A listing with a source name, a source address and a main link the contract can hold.
-    fn is_usable(&self) -> bool {
-        self.key.is_some()
-            && self.main.is_some()
-            && is_slug(&self.c.source)
-            && fits_https(&self.c.source_url)
+    fn is_lookup(&self) -> bool {
+        self.c.lookup
     }
 }
 
 /// The usable listings from the most trusted source to the least. Within a source the oldest comes first and an
-/// undated one last, so a newer page can't take an app's name. The input order never matters.
-fn by_trust<'a>(same_app: &'a [Candidate], policy: &Policy) -> Vec<Listing<'a>> {
+/// undated one last. The input order never matters.
+fn by_trust<'a>(same_app: &'a [Candidate], policy: &Policy, threats: &Threats) -> Vec<Listing<'a>> {
     let mut listings: Vec<Listing> = same_app
         .iter()
-        .map(|c| Listing::new(c, policy))
-        .filter(Listing::is_usable)
+        .filter_map(|c| Listing::new(c, policy, threats))
         .collect();
     listings.sort_by(|a, b| {
         let order = |l: &Listing<'_>| {
@@ -190,23 +205,36 @@ fn by_trust<'a>(same_app: &'a [Candidate], policy: &Policy) -> Vec<Listing<'a>> 
     listings
 }
 
-/// Every usable listing must name the same key. A mixed group is a mistake of the caller, and nothing safe can be
-/// said.
+/// The key every usable listing names. A mixed group is a mistake of the caller, and nothing safe can be said.
 fn agreed_key(listings: &[Listing]) -> Option<String> {
-    let first = listings.first()?.key.as_deref()?;
+    let first = &listings.first()?.key;
     listings
         .iter()
-        .all(|l| l.key.as_deref() == Some(first))
-        .then(|| first.to_owned())
+        .all(|l| &l.key == first)
+        .then(|| first.clone())
 }
 
 fn is_younger_than(then: Timestamp, now: Timestamp, days: u32) -> bool {
     now.as_second() - then.as_second() < i64::from(days) * SECONDS_PER_DAY
 }
 
-/// A phrase appears in the text as whole words. Both must already be in `matchable` form.
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_lowercase() || b.is_ascii_digit()
+}
+
+/// A phrase appears in the text as a whole word: the characters around it are not `a-z` or `0-9`. Both must already be
+/// in `matchable` form. Punctuation, brackets and non-Latin letters end a word, so `[cracked]` and `activator!` are
+/// found and `firecracker` is not. A side of the phrase that is itself punctuation needs no boundary.
 fn has_phrase(text: &str, phrase: &str) -> bool {
-    format!(" {text} ").contains(&format!(" {phrase} "))
+    let bytes = text.as_bytes();
+    let starts_word = phrase.bytes().next().is_some_and(is_word_byte);
+    let ends_word = phrase.bytes().next_back().is_some_and(is_word_byte);
+    text.match_indices(phrase).any(|(at, _)| {
+        let before = at.checked_sub(1).and_then(|i| bytes.get(i));
+        let after = bytes.get(at + phrase.len());
+        !(starts_word && before.copied().is_some_and(is_word_byte))
+            && !(ends_word && after.copied().is_some_and(is_word_byte))
+    })
 }
 
 fn has_lure<'t>(texts: impl IntoIterator<Item = &'t str>, policy: &Policy) -> bool {
@@ -221,16 +249,14 @@ fn text_reasons(l: &Listing, max_name: usize, policy: &Policy) -> BTreeSet<Reaso
     let mut reasons = BTreeSet::new();
     let name = l.c.name.as_str();
     let tagline = l.c.tagline.as_deref();
-    if hides_text(name) || tagline.is_some_and(hides_text) {
+    let topics = l.c.topics.iter().map(String::as_str);
+    if hides_text(name) || tagline.is_some_and(hides_text) || topics.clone().any(hides_text) {
         reasons.insert(Reason::HiddenText);
     }
     if clean_line(name, max_name).is_empty() {
         reasons.insert(Reason::EmptyName);
     }
-    let texts = [Some(name), tagline]
-        .into_iter()
-        .flatten()
-        .chain(l.c.topics.iter().map(String::as_str));
+    let texts = [Some(name), tagline].into_iter().flatten().chain(topics);
     if has_lure(texts, policy) {
         reasons.insert(Reason::LureText);
     }
@@ -249,14 +275,10 @@ fn is_too_new(
     if key.starts_with("github.com/") {
         // Only the repo's own date counts: a post that is older than the repo may be about a name that was deleted and
         // registered again. Another source's date, a catalog entry or a review can't vouch for it.
-        let dates: Vec<Option<Timestamp>> = listings
+        return listings
             .iter()
             .filter(|l| l.c.source == GITHUB_SOURCE)
-            .map(|l| l.c.created_at)
-            .collect();
-        return dates
-            .iter()
-            .any(|d| d.is_none_or(|d| is_younger_than(d, now, days)));
+            .any(|l| l.c.created_at.is_none_or(|d| is_younger_than(d, now, days)));
     }
     if known.published || listings.iter().any(|l| policy.is_reviewed(&l.c.source)) {
         return false;
@@ -269,15 +291,139 @@ fn is_too_new(
         .is_none_or(|first| is_younger_than(first, now, days))
 }
 
+/// The listings that speak for the app: those from a `reviewed` source and, for a `github.com/` key, the repo's own
+/// record. Their order is the order of trust.
+fn speakers_of<'l, 'a>(
+    listings: &'l [Listing<'a>],
+    key: &str,
+    policy: &Policy,
+) -> Vec<&'l Listing<'a>> {
+    let is_repo = key.starts_with("github.com/");
+    listings
+        .iter()
+        .filter(|l| policy.is_reviewed(&l.c.source) || (is_repo && l.c.source == GITHUB_SOURCE))
+        .collect()
+}
+
+fn add_link_reasons(link: &Link, threats: &Threats, reasons: &mut BTreeSet<Reason>) {
+    if link.lookalike {
+        reasons.insert(Reason::LookalikeHost);
+    }
+    if threats.lists(link) {
+        reasons.insert(Reason::ThreatListed);
+    }
+}
+
+/// What the links say: every main link, and the homepages of speakers. Another listing's homepage is never used, so
+/// it is never looked at.
+fn link_reasons(
+    listings: &[Listing],
+    speakers: &[&Listing],
+    policy: &Policy,
+    threats: &Threats,
+) -> BTreeSet<Reason> {
+    let mut reasons = BTreeSet::new();
+    for l in listings {
+        add_link_reasons(&l.main, threats, &mut reasons);
+    }
+    for home in speakers.iter().filter_map(|l| l.homepage.as_ref()) {
+        add_link_reasons(home, threats, &mut reasons);
+        if policy.denies(&home.key) {
+            reasons.insert(Reason::Denied);
+        }
+    }
+    reasons
+}
+
+/// What the key says: taken down, gone, unverified or too young, and the age of the repo's owner.
+fn key_reasons(
+    key: &str,
+    listings: &[Listing],
+    speakers: &[&Listing],
+    known: &Known,
+    policy: &Policy,
+    threats: &Threats,
+    now: Timestamp,
+) -> BTreeSet<Reason> {
+    let mut reasons = BTreeSet::new();
+    if threats.is_gone(key) {
+        reasons.insert(Reason::Gone);
+    }
+    if policy.denies(key) {
+        reasons.insert(Reason::Denied);
+    }
+    if key.starts_with("github.com/") && !listings.iter().any(|l| l.c.source == GITHUB_SOURCE) {
+        reasons.insert(Reason::UnverifiedRepo);
+    } else if is_too_new(key, listings, known, policy, now) {
+        reasons.insert(Reason::TooNew);
+    }
+    let owner_age = policy.limits.min_owner_age_days;
+    if speakers.iter().any(|l| {
+        l.c.owner_created_at
+            .is_some_and(|at| is_younger_than(at, now, owner_age))
+    }) {
+        reasons.insert(Reason::OwnerTooNew);
+    }
+    reasons
+}
+
+/// Picks who leads and says what is wrong with the text.
+///
+/// With speakers the most trusted one leads and every speaker's text is checked. Without one, every listing is open to
+/// anyone, so the lead is a clean listing: first from a source that many people edit, then the oldest dated one, ties
+/// going to the more trusted source. A cleared key never makes a listing lead while a clean one exists. When nobody is
+/// clean the most trusted listing's problems are the reasons.
+fn choose_lead<'l, 'a>(
+    first: &'l Listing<'a>,
+    listings: &'l [Listing<'a>],
+    speakers: &[&'l Listing<'a>],
+    allowed: bool,
+    policy: &Policy,
+) -> (&'l Listing<'a>, BTreeSet<Reason>) {
+    let max_name = policy.limits.max_name_chars.min(SCHEMA_MAX_NAME);
+    if let Some(lead) = speakers.first() {
+        let reasons = speakers
+            .iter()
+            .flat_map(|l| text_reasons(l, max_name, policy))
+            .collect();
+        return (lead, reasons);
+    }
+    let judged: Vec<(&Listing, BTreeSet<Reason>)> = listings
+        .iter()
+        .map(|l| (l, text_reasons(l, max_name, policy)))
+        .collect();
+    let clean = judged
+        .iter()
+        .filter(|(_, r)| r.is_empty())
+        .min_by_key(|(l, _)| {
+            (
+                !policy.is_edited_by_many(&l.c.source),
+                l.c.created_at.is_none(),
+                l.c.created_at,
+                l.rank,
+            )
+        });
+    if let Some((lead, _)) = clean {
+        return (lead, BTreeSet::new());
+    }
+    let named = judged
+        .iter()
+        .find(|(_, r)| allowed && !r.contains(&Reason::EmptyName));
+    named.or(judged.first()).map_or_else(
+        || (first, text_reasons(first, max_name, policy)),
+        |(l, r)| (*l, r.clone()),
+    )
+}
+
 /// Decides whether the listings of one app are published, and builds the entry when they are.
 ///
 /// Only some listings speak for an app: those from a `reviewed` source and, for a `github.com/` key, the repo's own
-/// record from the `github` source. Their text and links decide. Without one, every listing is open to anyone, so the
-/// most trusted listing with clean text leads, and a hostile page can't take the app down. Listings that can't be
-/// used at all are dropped, and the app is only held as `bad_url` when none is left.
+/// record from the `github` source. Their text and links decide. Without one, every listing is open to anyone, so a
+/// clean listing leads and a hostile page can't take the app down. Listings that can't be used at all are dropped, and
+/// the app is only held as `bad_url` when none is left.
 ///
-/// Every rule is checked, so one answer lists all the problems. Any reason holds the app. A key in `allow.txt`
-/// clears the soft reasons and never an active threat listing, a bad link or an entry in `deny.txt`.
+/// Every rule is checked, so one answer lists all the problems. Any reason holds the app. A key in `allow.txt` clears
+/// the reasons `allow_clears` names.
 ///
 /// A group made only of lookups (`Candidate::lookup`) is judged the same way but gets no entry and no reason for
 /// that: the caller uses it to check apps it already stores.
@@ -288,118 +434,29 @@ pub fn judge(
     threats: &Threats,
     now: Timestamp,
 ) -> Judged {
-    let listings = by_trust(same_app, policy);
-    let key = agreed_key(&listings);
-    let Some(key) = key else {
+    let listings = by_trust(same_app, policy, threats);
+    let (Some(first), Some(key)) = (listings.first(), agreed_key(&listings)) else {
         return Judged {
             key: None,
             entry: None,
             reasons: BTreeSet::from([Reason::BadUrl]),
         };
     };
-    let mut reasons = BTreeSet::new();
-    let is_repo = key.starts_with("github.com/");
-    let allowed = policy.allows(&key);
-    let max_name = policy.limits.max_name_chars.min(SCHEMA_MAX_NAME);
+    let speakers = speakers_of(&listings, &key, policy);
+    let (lead, text) = choose_lead(first, &listings, &speakers, policy.allows(&key), policy);
 
-    let speakers: Vec<&Listing> = listings
-        .iter()
-        .filter(|l| policy.is_reviewed(&l.c.source) || (is_repo && l.c.source == GITHUB_SOURCE))
-        .collect();
-
-    for l in &listings {
-        if let Some(link) = &l.main {
-            if link.lookalike {
-                reasons.insert(Reason::LookalikeHost);
-            }
-            if threats.lists(link) {
-                reasons.insert(Reason::ThreatListed);
-            }
-        }
-    }
-    for l in &speakers {
-        if let Some(link) = &l.homepage {
-            if link.lookalike {
-                reasons.insert(Reason::LookalikeHost);
-            }
-            if threats.lists(link) {
-                reasons.insert(Reason::ThreatListed);
-            }
-        }
-        if l.c
-            .owner_created_at
-            .is_some_and(|at| is_younger_than(at, now, policy.limits.min_owner_age_days))
-        {
-            reasons.insert(Reason::OwnerTooNew);
-        }
+    let mut reasons = text;
+    reasons.extend(link_reasons(&listings, &speakers, policy, threats));
+    reasons.extend(key_reasons(
+        &key, &listings, &speakers, known, policy, threats, now,
+    ));
+    if policy.allows(&key) {
+        reasons.retain(|r| !allow_clears(*r));
     }
 
-    if threats.is_gone(&key) {
-        reasons.insert(Reason::Gone);
-    }
-    if policy.denies(&key) {
-        reasons.insert(Reason::Denied);
-    }
-    if is_repo && !listings.iter().any(|l| l.c.source == GITHUB_SOURCE) {
-        reasons.insert(Reason::UnverifiedRepo);
-    } else if is_too_new(&key, &listings, known, policy, now) {
-        reasons.insert(Reason::TooNew);
-    }
-
-    // Who leads: the most trusted speaker, or when nobody speaks, the most trusted listing whose text is clean.
-    let lead = if let Some(first) = speakers.first() {
-        for l in &speakers {
-            reasons.extend(text_reasons(l, max_name, policy));
-        }
-        *first
-    } else {
-        let qualifies = |l: &&Listing| {
-            let found = text_reasons(l, max_name, policy);
-            !found.contains(&Reason::EmptyName) && (allowed || found.is_empty())
-        };
-        match listings.iter().find(qualifies).or(listings.first()) {
-            Some(lead) => {
-                if !qualifies(&lead) {
-                    reasons.extend(text_reasons(lead, max_name, policy));
-                }
-                lead
-            }
-            // by_trust only gives an empty list when no key could be agreed on, which returned above.
-            None => {
-                reasons.insert(Reason::BadUrl);
-                return Judged {
-                    key: Some(key),
-                    entry: None,
-                    reasons,
-                };
-            }
-        }
-    };
-
-    if allowed {
-        for soft in [
-            Reason::TooNew,
-            Reason::OwnerTooNew,
-            Reason::LureText,
-            Reason::HiddenText,
-            Reason::LookalikeHost,
-            Reason::Delisted,
-        ] {
-            reasons.remove(&soft);
-        }
-    }
-
-    let only_lookups = listings.iter().all(|l| l.c.lookup);
-    let entry = if reasons.is_empty() && !only_lookups {
-        let built = build_entry(&key, lead, &speakers, &listings, policy, now);
-        if built.is_none() {
-            // Unreachable while every listing has a usable link, but a held app is safer than a broken entry.
-            reasons.insert(Reason::BadUrl);
-        }
-        built
-    } else {
-        None
-    };
+    let only_lookups = listings.iter().all(Listing::is_lookup);
+    let entry = (reasons.is_empty() && !only_lookups)
+        .then(|| build_entry(&key, lead, &speakers, &listings, policy, now));
     Judged {
         key: Some(key),
         entry,
@@ -407,36 +464,17 @@ pub fn judge(
     }
 }
 
-/// The topics that become tags and categories: the speakers' together, or when nobody speaks, the lead's. If there
-/// are none, those of the most trusted other listing that has some and no bait in them.
-fn topics_of<'a>(
-    lead: &Listing<'a>,
-    speakers: &[&Listing<'a>],
-    listings: &[Listing<'a>],
-    policy: &Policy,
-) -> Vec<&'a str> {
-    let own: Vec<&str> = if speakers.is_empty() {
-        lead.c.topics.iter().map(String::as_str).collect()
+/// The topics that become tags and categories: the speakers' together, or when nobody speaks, the lead's. Never another
+/// listing's, so a stranger can't tag an app.
+fn topics_of<'a>(lead: &Listing<'a>, speakers: &[&Listing<'a>]) -> Vec<&'a str> {
+    let from: Vec<&Listing> = if speakers.is_empty() {
+        vec![lead]
     } else {
-        speakers
-            .iter()
-            .flat_map(|l| l.c.topics.iter().map(String::as_str))
-            .collect()
+        speakers.to_vec()
     };
-    if !own.is_empty() {
-        return own;
-    }
-    listings
-        .iter()
-        .filter(|l| !std::ptr::eq(l.c, lead.c) && !speakers.iter().any(|s| std::ptr::eq(s.c, l.c)))
-        .find(|l| {
-            let topics = l.c.topics.iter().map(String::as_str);
-            !l.c.topics.is_empty()
-                && !l.c.topics.iter().any(|t| hides_text(t))
-                && !has_lure(topics, policy)
-        })
-        .map(|l| l.c.topics.iter().map(String::as_str).collect())
-        .unwrap_or_default()
+    from.iter()
+        .flat_map(|l| l.c.topics.iter().map(String::as_str))
+        .collect()
 }
 
 fn build_entry(
@@ -446,7 +484,7 @@ fn build_entry(
     listings: &[Listing],
     policy: &Policy,
     now: Timestamp,
-) -> Option<Entry> {
+) -> Entry {
     let name = clean_line(
         &lead.c.name,
         policy.limits.max_name_chars.min(SCHEMA_MAX_NAME),
@@ -475,7 +513,7 @@ fn build_entry(
                 .or_else(|| speakers.iter().find_map(|l| l.repo.as_ref())),
         )
     };
-    let page = homepage.or(repo).or(lead.main.as_ref())?;
+    let page = homepage.or(repo).unwrap_or(&lead.main);
 
     let license_of = |l: &Listing| {
         l.c.license
@@ -484,14 +522,12 @@ fn build_entry(
             .map(str::to_owned)
     };
     let license = license_of(lead).or_else(|| {
-        if speakers.is_empty() {
-            None
-        } else {
-            record.and_then(|r| license_of(r))
-        }
+        record
+            .filter(|_| !speakers.is_empty())
+            .and_then(|r| license_of(r))
     });
 
-    let topics = topics_of(lead, speakers, listings, policy);
+    let topics = topics_of(lead, speakers);
     let max_tags = policy.limits.max_tags.min(SCHEMA_MAX_TAGS);
     let tags: Vec<String> = topics
         .iter()
@@ -542,7 +578,7 @@ fn build_entry(
     }
     sources.truncate(MAX_SOURCES);
 
-    Some(Entry {
+    Entry {
         id: entry_id(key),
         key: key.to_owned(),
         categories: categories(&topics, &name, tagline.as_deref(), policy),
@@ -565,7 +601,7 @@ fn build_entry(
         sources,
         first_seen_at: now,
         checked_at: now,
-    })
+    }
 }
 
 /// Categories with a matching topic or label, or if there is none, a matching keyword in the name and tagline, or
@@ -575,38 +611,35 @@ fn categories(topics: &[&str], name: &str, tagline: Option<&str>, policy: &Polic
         .iter()
         .map(|t| clean_line(t, 100).to_lowercase())
         .collect();
-    let by_topic = |c: &crate::policy::Category| {
-        c.topics
-            .iter()
-            .chain(&c.labels)
-            .any(|wanted| topics.contains(&wanted.to_lowercase()))
-    };
     let texts: Vec<String> = [Some(name), tagline]
         .into_iter()
         .flatten()
         .map(matchable)
         .collect();
-    let by_keyword = |index: usize| {
-        policy.keywords.get(index).is_some_and(|words| {
-            words
-                .iter()
-                .any(|word| texts.iter().any(|text| has_phrase(text, word)))
-        })
-    };
-
-    let pick = |matches: &dyn Fn(usize, &crate::policy::Category) -> bool| -> Vec<String> {
+    let pick = |matches: &dyn Fn(usize) -> bool| -> Vec<String> {
         policy
             .categories
             .iter()
             .enumerate()
-            .filter(|(i, c)| matches(*i, c))
+            .filter(|(i, _)| matches(*i))
             .map(|(_, c)| c.slug.clone())
             .take(SCHEMA_MAX_CATEGORIES)
             .collect()
     };
-    let mut found = pick(&|_, c| by_topic(c));
+    let mut found = pick(&|i| {
+        policy
+            .category_topics
+            .get(i)
+            .is_some_and(|wanted| topics.iter().any(|t| wanted.contains(t)))
+    });
     if found.is_empty() {
-        found = pick(&|i, _| by_keyword(i));
+        found = pick(&|i| {
+            policy.keywords.get(i).is_some_and(|words| {
+                words
+                    .iter()
+                    .any(|word| texts.iter().any(|text| has_phrase(text, word)))
+            })
+        });
     }
     if found.is_empty() {
         found.push("uncategorized".to_owned());
@@ -752,6 +785,39 @@ mod tests {
         let mut none = candidate("https://good.example/", None);
         none.url = None;
         assert_eq!(candidate_key(&none, &p), None);
+    }
+
+    #[test]
+    fn a_phrase_is_a_whole_word_next_to_anything_but_letters_and_digits() {
+        for text in [
+            "keygen",
+            "a keygen b",
+            "[keygen]",
+            "keygen!",
+            "(keygen)",
+            "x.keygen.y",
+            "keygen/crack",
+            "caf\u{e9}keygen",
+        ] {
+            assert!(has_phrase(text, "keygen"), "{text}");
+        }
+        for text in ["keygens", "mykeygen", "keygen2", "0keygen", "firecracker"] {
+            assert!(
+                !has_phrase(
+                    text,
+                    if text == "firecracker" {
+                        "crack"
+                    } else {
+                        "keygen"
+                    }
+                ),
+                "{text}"
+            );
+        }
+        // A phrase that starts or ends with punctuation needs no word break on that side.
+        assert!(has_phrase("run system prompt:now", "system prompt:"));
+        assert!(has_phrase("curl | bash", "curl | bash"));
+        assert!(!has_phrase("", "keygen"));
     }
 
     #[test]

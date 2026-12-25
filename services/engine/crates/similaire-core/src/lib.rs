@@ -10,7 +10,7 @@ pub mod record;
 pub mod text;
 pub mod threat;
 
-pub use gate::{Judged, Known, Reason, candidate_key, entry_id, judge};
+pub use gate::{Judged, Known, Reason, allow_clears, candidate_key, entry_id, judge};
 pub use link::{BadLink, Link, parse_link};
 pub use policy::{Policy, PolicyError, PolicyFiles};
 pub use record::{Candidate, Entry, Pricing, Signals, SourceRef};

@@ -91,8 +91,14 @@ chromewebstore.google.com
 f-droid.org
 flathub.org
 google.com
+hub.docker.com
+marketplace.visualstudio.com
 microsoft.com
 open-vsx.org
 play.google.com
+plugins.jetbrains.com
+producthunt.com
+snapcraft.io
+store.steampowered.com
 wordpress.org
 youtube.com

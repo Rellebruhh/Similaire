@@ -57,6 +57,21 @@ fn canonical_host(host: &str) -> &str {
     if host == GITHUB_RAW { GITHUB } else { host }
 }
 
+/// `/owner/repo.git/x` is `/owner/repo/x`, which is how the key of a repo is written.
+fn without_dot_git(path: &str) -> String {
+    path.split('/')
+        .enumerate()
+        .map(|(i, part)| {
+            if i == 2 {
+                part.strip_suffix(".git").unwrap_or(part)
+            } else {
+                part
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 fn trim_slashes(path: String) -> String {
     path.trim_end_matches('/').to_owned()
 }
@@ -75,7 +90,7 @@ impl Threats {
             domains: list_lines(domains).filter_map(|d| host_name(&d)).collect(),
             addresses: BTreeSet::new(),
             shared_hosts: policy.shared_hosts.clone(),
-            gone_keys: list_lines(gone_keys).collect(),
+            gone_keys: list_lines(gone_keys).map(|k| k.to_lowercase()).collect(),
             gone_hosts: list_lines(gone_hosts)
                 .filter_map(|h| host_name(&h))
                 .collect(),
@@ -94,11 +109,11 @@ impl Threats {
         let Some(host) = host_name(domain) else {
             return;
         };
-        let mut path = trim_slashes(normalize_path(url.path()));
+        // Every host is compared in lower case: a path with capitals is the same page to the people who list it.
+        let mut path = trim_slashes(normalize_path(url.path())).to_lowercase();
         if host == GITHUB {
             // Anyone can upload to someone else's repo here, so these addresses say nothing about the repo.
-            let lower = path.to_lowercase();
-            let mut parts = lower.split('/').filter(|p| !p.is_empty());
+            let mut parts = path.split('/').filter(|p| !p.is_empty());
             let owner = parts.next();
             if owner == Some("user-attachments") || matches!(parts.nth(1), Some("files" | "assets"))
             {
@@ -107,11 +122,11 @@ impl Threats {
         }
         let host = canonical_host(&host).to_owned();
         if host == GITHUB {
-            path = path.to_lowercase();
+            path = without_dot_git(&path);
         }
         self.domains.insert(host.clone());
         if !path.is_empty() {
-            let query = url.query().unwrap_or_default().to_owned();
+            let query = url.query().unwrap_or_default().to_lowercase();
             self.addresses.insert((host, path, query));
         }
     }
@@ -136,41 +151,72 @@ impl Threats {
         }
     }
 
-    /// A listed address on the same host sits at or below the link's own path.
+    /// A listed address on the same host sits at or below the link's own path, or the link sits at or below a listed
+    /// page. On a shared platform that second way needs a listed page two segments deep: `/view` alone names the
+    /// whole platform's section.
     fn lists_path(&self, link: &Link) -> bool {
         let Some((_, tail)) = link.key.split_once('/') else {
             return false;
         };
         let (path, query) = tail.split_once('?').unwrap_or((tail, ""));
         let host = canonical_host(&link.host);
-        let path = format!("/{}", path.trim_end_matches('/'));
+        let path = format!("/{}", path.trim_end_matches('/')).to_lowercase();
         if path == "/" {
             return false;
         }
         // On a store the query names the app, so a listed address for another app there is not this one.
-        let wanted: Vec<(String, String)> = form_urlencoded::parse(query.as_bytes())
+        let wanted: Vec<(String, String)> = form_urlencoded::parse(query.to_lowercase().as_bytes())
             .into_owned()
             .collect();
-        let start = (host.to_owned(), path.clone(), String::new());
+        let same_app = |listed: &str| {
+            wanted.is_empty()
+                || form_urlencoded::parse(listed.as_bytes())
+                    .into_owned()
+                    .any(|pair| wanted.contains(&pair))
+        };
+        self.listed_below(host, &path, &same_app) || self.listed_above(host, &path, &same_app)
+    }
+
+    fn listed_below(&self, host: &str, path: &str, same_app: &dyn Fn(&str) -> bool) -> bool {
+        let start = (host.to_owned(), path.to_owned(), String::new());
         self.addresses
             .range(start..)
-            .take_while(|(h, p, _)| h == host && p.starts_with(&path))
+            .take_while(|(h, p, _)| h == host && p.starts_with(path))
             .filter(|(_, p, _)| {
-                p.strip_prefix(&path)
+                p.strip_prefix(path)
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
             })
-            .any(|(_, _, q)| {
-                wanted.is_empty()
-                    || form_urlencoded::parse(q.as_bytes())
-                        .into_owned()
-                        .any(|pair| wanted.contains(&pair))
+            .any(|(_, _, q)| same_app(q))
+    }
+
+    fn listed_above(&self, host: &str, path: &str, same_app: &dyn Fn(&str) -> bool) -> bool {
+        let shared = self.shared_hosts.contains(host);
+        let parents = path
+            .char_indices()
+            .filter(|&(i, c)| c == '/' && i > 0)
+            .filter_map(|(i, _)| path.get(..i));
+        parents
+            .chain(std::iter::once(path))
+            .filter(|prefix| !shared || prefix.matches('/').count() >= 2)
+            .any(|prefix| {
+                let start = (host.to_owned(), prefix.to_owned(), String::new());
+                self.addresses
+                    .range(start..)
+                    .take_while(|(h, p, _)| h == host && p == prefix)
+                    .any(|(_, _, q)| same_app(q))
             })
     }
 
     /// The key is in `gone_keys`, or the host of the key is in `gone_hosts`.
     pub fn is_gone(&self, key: &str) -> bool {
-        let host = key.split_once('/').map_or(key, |(host, _)| host);
-        self.gone_keys.contains(key) || self.gone_hosts.contains(host)
+        let key = key.to_lowercase();
+        let host = key.split_once('/').map_or(key.as_str(), |(host, _)| host);
+        self.gone_keys.contains(&key) || self.gone_hosts.contains(host)
+    }
+
+    /// The host no longer resolves, so anyone could register it.
+    pub fn is_gone_host(&self, host: &str) -> bool {
+        self.gone_hosts.contains(host)
     }
 }
 
@@ -341,7 +387,11 @@ mod tests {
     #[test]
     fn on_a_store_a_listed_address_for_another_app_is_not_this_app() {
         let urls = "https://marketplace.visualstudio.com/items?itemName=bad.ext&x=1";
-        let t = threats("", urls, "marketplace.visualstudio.com");
+        let t = threats(
+            "",
+            urls,
+            include_str!("../../../../../policy/shared_hosts.txt"),
+        );
         assert!(t.lists(&link(
             "https://marketplace.visualstudio.com/items?itemName=bad.ext"
         )));
@@ -355,6 +405,39 @@ mod tests {
         let t = threats("", "https://www.youtube.com/watch?v=abc", "youtube.com");
         assert!(t.lists(&link("https://www.youtube.com/watch?v=abc")));
         assert!(!t.lists(&link("https://www.youtube.com/?v=abc")));
+    }
+
+    #[test]
+    fn capitals_never_hide_a_listed_page_in_either_direction() {
+        let t = threats(
+            "",
+            "https://sites.google.com/view/Evil\nhttps://github.com/Evil/Kit2.git/info",
+            "sites.google.com\ngithub.com",
+        );
+        assert!(t.lists(&link("https://sites.google.com/view/EVIL/Home")));
+        assert!(t.lists(&link("https://sites.google.com/view/evil")));
+        assert!(t.lists(&link("https://github.com/evil/kit2")));
+        assert!(!t.lists(&link("https://sites.google.com/view/good")));
+    }
+
+    #[test]
+    fn a_page_below_a_listed_page_is_listed_but_one_segment_on_a_shared_host_is_not_enough() {
+        let t = threats(
+            "",
+            "https://sites.google.com/view\nhttps://sites.google.com/a/b",
+            "sites.google.com",
+        );
+        assert!(t.lists(&link("https://sites.google.com/a/b/c/d")));
+        assert!(!t.lists(&link("https://sites.google.com/view/anything")));
+        let open = threats("", "https://plain.example/view", "");
+        assert!(open.lists(&link("https://plain.example/view/anything")));
+    }
+
+    #[test]
+    fn a_host_that_no_longer_resolves_is_known() {
+        let t = Threats::new("", "", "", "www.Dead.example", &policy(""));
+        assert!(t.is_gone_host("dead.example"));
+        assert!(!t.is_gone_host("alive.example"));
     }
 
     #[test]
