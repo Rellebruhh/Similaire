@@ -178,7 +178,8 @@ func TestCatalogRejects(t *testing.T) {
 		"too many sources":       edit("sources", sources(21, "https://example.com")),
 		"unknown field":          edit("safe", true),
 		"impossible date":        edit("checked_at", "2026-13-45T00:00:00Z"),
-		"id from another key":    edit("id", "0000000000000000"),
+		"id from another key":    edit("id", "00000000000000000000000000000000"),
+		"id of 16 characters":    edit("id", "0000000000000000"),
 		"same entry twice":       line + "\n" + line,
 		"line that is not JSON":  "not json",
 		"line far over the size": `{"name":"` + strings.Repeat("a", maxLine) + `"}`,
@@ -193,6 +194,20 @@ func TestCatalogRejects(t *testing.T) {
 }
 
 // Text nobody can see could still reach an AI agent, so the schema has to refuse every such character and nothing else.
+// 64 bits can be collided on purpose in seconds, and one repeated id fails the whole catalog, so ids are 128 bits.
+func TestIDIsTheFirst32HexCharactersOfTheHash(t *testing.T) {
+	// printf KEY | sha256sum
+	for key, want := range map[string]string{
+		"github.com/n8n-io/n8n":         "29e936f82dfe368433839e4c18283738",
+		"evil.example/b89201da56ab030f": "c8716f27af9ce82ddf5e25bc9df4ad4f",
+		"evil.example/e2942f7f07f3af29": "c8716f27af9ce82d6d1abbd456d4eccf",
+	} {
+		if got := ID(key); got != want {
+			t.Errorf("ID(%q) = %s, want %s", key, got, want)
+		}
+	}
+}
+
 func TestSchemaRefusesExactlyTheInvisibleCharacters(t *testing.T) {
 	raw, err := os.ReadFile(root + "schema/app.schema.json")
 	if err != nil {

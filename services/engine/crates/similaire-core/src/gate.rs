@@ -79,11 +79,11 @@ pub struct Judged {
     pub reasons: BTreeSet<Reason>,
 }
 
-/// The first 16 hex characters of the SHA-256 of the key.
+/// The first 32 hex characters of the SHA-256 of the key: 64 bits could be collided on purpose.
 pub fn entry_id(key: &str) -> String {
     Sha256::digest(key.as_bytes())
         .iter()
-        .take(8)
+        .take(16)
         .map(|byte| format!("{byte:02x}"))
         .collect()
 }
@@ -691,8 +691,11 @@ mod tests {
     #[test]
     fn the_id_is_the_start_of_the_sha256_of_the_key() {
         // printf 'good.example' | sha256sum
-        assert_eq!(entry_id("good.example").len(), 16);
-        assert_eq!(entry_id("github.com/n8n-io/n8n"), "29e936f82dfe3684");
+        assert_eq!(entry_id("good.example").len(), 32);
+        assert_eq!(
+            entry_id("github.com/n8n-io/n8n"),
+            "29e936f82dfe368433839e4c18283738"
+        );
         assert_ne!(entry_id("a.example"), entry_id("b.example"));
     }
 

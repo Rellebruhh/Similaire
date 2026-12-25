@@ -210,7 +210,7 @@ pub enum Reason { BadUrl, Delisted, Denied, EmptyName, Gone, HiddenText, Lookali
     OwnerTooNew, ThreatListed, TooNew, UnverifiedRepo } // snake_case in JSON
 pub struct Known { pub first_seen: Option<jiff::Timestamp>, pub published: bool } // what earlier runs know of this key
 pub struct Judged { pub key: Option<String>, pub entry: Option<Entry>, pub reasons: BTreeSet<Reason> }
-pub fn entry_id(key: &str) -> String; // first 16 hex characters of SHA-256(key)
+pub fn entry_id(key: &str) -> String; // first 32 hex characters of SHA-256(key)
 pub fn judge(same_app: &[Candidate], known: &Known, policy: &Policy, threats: &Threats, now: jiff::Timestamp) -> Judged;
 ```
 
@@ -260,7 +260,7 @@ fn every_gate_case_is_decided_as_written() {
 
 #[test]
 fn ids_match_the_sample_catalog() {
-    assert_eq!(entry_id("github.com/n8n-io/n8n"), "29e936f82dfe3684");
+    assert_eq!(entry_id("github.com/n8n-io/n8n"), "29e936f82dfe368433839e4c18283738");
 }
 ```
 

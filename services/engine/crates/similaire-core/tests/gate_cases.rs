@@ -109,7 +109,31 @@ fn every_gate_case_is_decided_as_written() {
 
 #[test]
 fn ids_match_the_sample_catalog() {
-    assert_eq!(entry_id("github.com/n8n-io/n8n"), "29e936f82dfe3684");
+    // printf 'github.com/n8n-io/n8n' | sha256sum
+    assert_eq!(
+        entry_id("github.com/n8n-io/n8n"),
+        "29e936f82dfe368433839e4c18283738"
+    );
+}
+
+#[test]
+fn two_keys_that_share_the_first_64_bits_still_get_different_ids() {
+    // Found by searching for a 64-bit collision; sha256sum of each key starts with c8716f27af9ce82d.
+    let (a, b) = (
+        "evil.example/b89201da56ab030f",
+        "evil.example/e2942f7f07f3af29",
+    );
+    assert_eq!(entry_id(a), "c8716f27af9ce82ddf5e25bc9df4ad4f");
+    assert_eq!(entry_id(b), "c8716f27af9ce82d6d1abbd456d4eccf");
+    let e = env();
+    let id_of = |path: &str| {
+        entry_json(
+            &e,
+            &[listing("homebrew", &format!("https://evil.example/{path}"))],
+        )["id"]
+            .clone()
+    };
+    assert_ne!(id_of("b89201da56ab030f"), id_of("e2942f7f07f3af29"));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -805,7 +829,7 @@ fn the_name_and_tagline_are_cleaned_and_cut_to_the_limits() {
 #[test]
 fn the_id_is_the_hash_of_the_key() {
     let entry = entry_json(&env(), &[repo("n8n-io/n8n")]);
-    assert_eq!(entry["id"], "29e936f82dfe3684");
+    assert_eq!(entry["id"], "29e936f82dfe368433839e4c18283738");
     assert_eq!(entry["key"], "github.com/n8n-io/n8n");
 }
 
