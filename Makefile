@@ -15,4 +15,5 @@ lint:
 check:
 	bash scripts/check_secrets.sh
 	bash scripts/check_pins.sh
+	bash scripts/check_hidden_text.sh
 	cd services/harvester && go run ./cmd/similaire-harvest check -schema ../../schema/app.schema.json ../../fixtures/catalog.sample.ndjson

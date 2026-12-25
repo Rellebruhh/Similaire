@@ -18,12 +18,12 @@
       "description": "What makes two records the same app, for example github.com/owner/repo or example.com.",
       "type": "string",
       "maxLength": 512,
-      "pattern": "^[a-z0-9.-]+(/[^\\s<>\"\\\\]*)?$"
+      "pattern": "^[a-z0-9.-]+(/[!#-;=?-\\[\\]-~]*)?$"
     },
-    "name": { "$ref": "#/$defs/line", "minLength": 1, "maxLength": 80 },
+    "name": { "$ref": "#/$defs/line", "minLength": 1, "maxLength": 80, "pattern": "^[^ ]" },
     "tagline": { "anyOf": [{ "$ref": "#/$defs/line", "minLength": 1, "maxLength": 200 }, { "type": "null" }] },
     "problem": {
-      "description": "The problem the app solves. Always null in version 1; reserved for later enrichment.",
+      "description": "The problem the app solves. null until the catalog has this data. Handle text now: filling it in will not raise schema_version.",
       "anyOf": [{ "$ref": "#/$defs/line", "minLength": 1, "maxLength": 300 }, { "type": "null" }]
     },
     "url": { "$ref": "#/$defs/https", "description": "Where to send people: the homepage, or the repository when there is none." },
@@ -34,7 +34,7 @@
       "minItems": 1,
       "maxItems": 3,
       "uniqueItems": true,
-      "items": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" }
+      "items": { "type": "string", "maxLength": 40, "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" }
     },
     "tags": {
       "type": "array",
@@ -44,7 +44,7 @@
     },
     "open_source": { "description": "null means unknown.", "type": ["boolean", "null"] },
     "license": { "description": "SPDX identifier.", "type": ["string", "null"], "pattern": "^[A-Za-z0-9.+-]{1,64}$" },
-    "pricing": { "description": "Always unknown in version 1.", "enum": ["free", "freemium", "paid", "unknown"] },
+    "pricing": { "description": "unknown until the catalog has this data. Handle every value now, as with problem.", "enum": ["free", "freemium", "paid", "unknown"] },
     "signals": {
       "description": "Popularity and freshness. Stars can be bought, so never present them as proof of safety.",
       "type": "object",
@@ -60,6 +60,7 @@
     "sources": {
       "type": "array",
       "minItems": 1,
+      "maxItems": 20,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -75,11 +76,11 @@
   },
   "$defs": {
     "line": {
-      "description": "One line of plain text: no angle brackets, control, zero-width or text-direction characters.",
+      "description": "One line of text people can see: no angle brackets, no control or invisible characters, and no spaces other than the ordinary one. TestSchemaRefusesExactlyTheInvisibleCharacters checks the pattern against all of Unicode.",
       "type": "string",
-      "pattern": "^[^<>\u0000-\u001f\u007f-\u009f​-‏ -‮⁠-⁩﻿]*$"
+      "pattern": "^[^\u0000-\u001f<>\u007f-\u00a0\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u115f\u1160\u1680\u17b4\u17b5\u180b-\u180f\u2000-\u200f\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ue000-\uf8ff\ufe00-\ufe0e\ufeff\uffa0\ufff0-\ufffb\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc00-\udb43\udfff\udb80\udc00-\udbff\udfff]*$"
     },
-    "https": { "type": "string", "maxLength": 2048, "pattern": "^https://[^\\s<>\"\\\\]+$" },
+    "https": { "type": "string", "maxLength": 2048, "pattern": "^https://[!#-;=?-\\[\\]-~]+$" },
     "utc": { "type": "string", "format": "date-time", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$" }
   }
 }

@@ -6,6 +6,8 @@ For anyone building the website, the MCP server or something of their own on Sim
 
 `fixtures/catalog.sample.ndjson` has 26 entries in the final format: 21 real apps and 5 awkward ones on purpose (quotes and template code, very long words, Arabic, Japanese and Chinese, almost everything empty). If your code handles all 26, it will handle the real catalog.
 
+`problem` and `pricing` are empty for now (`null` and `unknown`), but handle real values from the start. They will be filled in later without a new `schema_version`. The sample entry `quotes.example` shows both.
+
 Check a file you made yourself with:
 
 ```bash
@@ -21,7 +23,7 @@ Nothing is published yet. After the first run these links always point at the ne
 
 | File | Use it for |
 |---|---|
-| `manifest.json` | Read this first: date, entry count and the SHA-256 of every other file. Format: `schema/manifest.schema.json` |
+| `manifest.json` | Read this first: date, entry count, and under `files` the size and SHA-256 of every other file. Format: `schema/manifest.schema.json` |
 | `catalog.ndjson` | One app per line. Best for building the website. Format: `schema/app.schema.json` |
 | `catalog.sqlite` | The same apps, ready to search. Best for the MCP server |
 | `delisted.ndjson` | Apps that were taken down. The engine needs it, you don't |

@@ -23,6 +23,7 @@ jobs:
           persist-credentials: false
       - run: bash scripts/check_secrets.sh
       - run: bash scripts/check_pins.sh
+      - run: bash scripts/check_hidden_text.sh
 
   rust-engine:
     runs-on: ubuntu-latest

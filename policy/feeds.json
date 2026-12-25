@@ -21,7 +21,7 @@
     "url": "https://urlhaus-api.abuse.ch/v2/files/exports/{key}/recent.csv",
     "key_env": "URLHAUS_AUTH_KEY",
     "min_entries": 1000,
-    "required": false,
+    "required": true,
     "terms": "Free for not-for-profit use with a personal key. Look up only, never republish: https://abuse.ch/terms-of-use/"
   }
 ]

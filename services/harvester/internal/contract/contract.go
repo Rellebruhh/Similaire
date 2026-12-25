@@ -13,8 +13,9 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-// maxLine is far above the largest entry the schema allows, so a longer line is a broken file.
-const maxLine = 64 << 10
+// maxLine is above the largest entry the schema allows, even with every character escaped, so a longer line is a
+// broken file. TestLargestEntryFits guards this.
+const maxLine = 1 << 20
 
 // Checker validates catalog entries.
 type Checker struct {

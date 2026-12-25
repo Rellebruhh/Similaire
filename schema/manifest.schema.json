@@ -26,21 +26,27 @@
       }
     },
     "files": {
-      "type": "array",
-      "minItems": 2,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["name", "bytes", "sha256"],
-        "properties": {
-          "name": { "enum": ["catalog.ndjson", "catalog.sqlite", "delisted.ndjson"] },
-          "bytes": { "type": "integer", "minimum": 0 },
-          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
-        }
+      "description": "Every published file except this one. All three are always present.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["catalog.ndjson", "catalog.sqlite", "delisted.ndjson"],
+      "properties": {
+        "catalog.ndjson": { "$ref": "#/$defs/file" },
+        "catalog.sqlite": { "$ref": "#/$defs/file" },
+        "delisted.ndjson": { "$ref": "#/$defs/file" }
       }
     }
   },
   "$defs": {
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bytes", "sha256"],
+      "properties": {
+        "bytes": { "type": "integer", "minimum": 0 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
     "utc": { "type": "string", "format": "date-time", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$" }
   }
 }

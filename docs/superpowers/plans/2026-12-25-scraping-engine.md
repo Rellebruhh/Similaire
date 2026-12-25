@@ -19,7 +19,7 @@
 - If any check can't finish, the run stops and the last catalog stays up. Never publish a partial result.
 - Nothing calls an app "safe" or "verified". Say "no known threats on" and the date.
 - No secret in a log, error or printed URL. Actions logs on a public repo are public.
-- Allowed new packages. Rust: `jiff` 1.1, `serde`, `serde_json`, `sha2` 0.11, `thiserror` 2, `unicode-normalization`, `unicode-properties`, `url` 2.5, and `proptest` 1.12 for tests. Go: `modernc.org/sqlite`. Not `chrono`: RUSTSEC-2026-0543 marks it unmaintained and CI rejects it.
+- Allowed new packages. Rust: `jiff` 1.1, `serde`, `serde_json`, `sha2` 0.11, `thiserror` 2, `unicode-normalization`, `unicode-properties`, `url` 2.5, and for tests `proptest` 1.12 and `regex` 1. Go: `modernc.org/sqlite`. Not `chrono`: RUSTSEC-2026-0543 marks it unmaintained and CI rejects it.
 - Don't touch `services/mcp/` or `apps/web/`. Before every push run `git fetch origin`, rebase on `origin/main`, and look through `gh pr list` for files you also changed.
 - One branch and one pull request per task. Open it and stop: the architect merges.
 
@@ -79,7 +79,7 @@ pub fn parse_link(raw: &str, blocked: &[String]) -> Result<Link, BadLink>;
 ```
 
 **Rules:**
-- `clean_line`, in this order: whitespace and control characters become a space. Drop `<`, `>`, Unicode categories Cf, Co and Cn, and the selectors U+FE00–FE0E and U+E0100–E01EF (keep U+FE0F, emoji need it). Apply NFC. Collapse spaces and trim. If longer than `max_chars`, keep `max_chars - 1` characters, trim the end and add `…`.
+- `clean_line`, in this order: whitespace, control characters and U+2800 become a space. Drop `<`, `>`, Unicode categories Cf, Co and Cn, and the invisible characters outside those categories: U+034F, U+115F–1160, U+17B4–17B5, U+180B–180D, U+180F, U+3164, U+FE00–FE0E, U+FFA0 and U+E0100–E01EF. Keep U+FE0F, emoji need it. Apply NFC. Collapse spaces and trim. If longer than `max_chars`, keep `max_chars - 1` characters, trim the end and add `…`.
 - `hides_text`: the raw text contains U+E0000–E007F, U+202A–202E or U+2066–2069.
 - `matchable`: `clean_line` with no limit, then NFKC, lower case, and each run of spaces, `-` and `_` becomes one space.
 - `parse_link` refuses: anything but `https`; a user name or password; a port other than 443; an IP address in any notation; a host without a dot; a path ending in 7z, apk, appimage, bat, cmd, crx, deb, dmg, exe, iso, jar, msi, pkg, ps1, rar, rpm, scr, xpi or zip in any case; and `host/path` starting with an entry of `blocked`.
@@ -108,6 +108,8 @@ fn cuts_by_character_not_byte() {
 #[test]
 fn hidden_characters_cannot_split_a_phrase() {
     assert_eq!(matchable("ＫＥＹ\u{200b}GEN_pro-2026"), "keygen pro 2026");
+    assert_eq!(matchable("key\u{3164}gen"), "keygen"); // a letter, not a format character, but just as invisible
+    assert_eq!(clean_line("\u{3164}\u{2800}", 80), "");
 }
 
 #[test]
@@ -133,7 +135,7 @@ fn one_app_has_one_key() {
 
 `bad_links_in_the_fixture_are_refused`: for every case in `fixtures/gate-cases.json` whose `expect` is `["bad_url"]`, `parse_link` on the first candidate's `url` with `policy/blocked_links.txt` returns `Err`.
 
-`tests/properties.rs`, for any string:
+`tests/properties.rs`, for any string. `contract()` is the `$defs.line.pattern` from `schema/app.schema.json` as a `Regex`, so the cleaner and the contract can't drift apart:
 
 ```rust
 proptest! {
@@ -141,8 +143,7 @@ proptest! {
     fn cleaned_text_always_fits_the_contract(raw in any::<String>(), max in 1usize..200) {
         let out = clean_line(&raw, max);
         prop_assert!(out.chars().count() <= max);
-        prop_assert!(!out.contains(['<', '>', '\u{200b}', '\u{202e}', '\u{feff}']));
-        prop_assert!(!out.chars().any(char::is_control));
+        prop_assert!(contract().is_match(&out));
         prop_assert_eq!(clean_line(&out, max), out);
     }
 
@@ -222,7 +223,7 @@ A key in `allow.txt` clears `too_new`, `owner_too_new`, `lure_text`, `hidden_tex
 - An address in `urls` also lists its whole host, unless the host is in `shared_hosts.txt`.
 - `raw.githubusercontent.com/o/r/…` counts as `github.com/o/r/…`. Ignore `github.com/o/r/files/`, `/assets/` and `github.com/user-attachments/`: anyone can upload those to someone else's repo.
 
-**How an entry is filled:** name and tagline come from the most trusted source. `id` is `entry_id(key)`. `url` is the homepage if it passes, else the repo. `open_source` is true with a licence, else null. `categories` are those with a matching topic, or if none, a matching keyword in the name and tagline, or `uncategorized`; at most 3, in file order. `tags` are topics that fit the schema, sorted, without repeats. Dates are written in whole seconds. `problem` is null and `pricing` is `unknown`.
+**How an entry is filled:** name and tagline come from the most trusted source. `id` is `entry_id(key)`. `url` is the homepage if it passes, else the repo. `open_source` is true with a licence, else null. `categories` are those with a matching topic, or if none, a matching keyword in the name and tagline, or `uncategorized`; at most 3, in file order. `tags` are topics that fit the schema, sorted, without repeats. `sources` are in order of trust, newest first, at most 20. Dates are written in whole seconds. `problem` is null and `pricing` is `unknown`: the contract allows more, but only a later plan fills them in.
 
 - [ ] **Step 1: Write the failing tests** in `tests/gate_cases.rs`
 
@@ -245,11 +246,13 @@ fn ids_match_the_sample_catalog() {
 }
 ```
 
+`fields_without_data_stay_empty`: every published entry in the fixture has `problem` null and `pricing` `unknown`.
+
 `misspelled_policy_fields_are_errors`: `Policy::parse` fails when `limits.json` has an unknown field or lacks `cooling_off_days`.
 
 - [ ] **Step 2: Run** `cargo test --test gate_cases` Expected: does not compile, `judge` not found.
-- [ ] **Step 3: Implement the four files.** If a case fails, fix the code, not the fixture. All 58 cases were checked against these rules on 2026-12-25.
-- [ ] **Step 4: Run** `cargo test && cargo clippy --all-targets -- -D warnings && cargo deny check` Expected: all pass, 58 cases covered.
+- [ ] **Step 3: Implement the four files.** If a case fails, fix the code, not the fixture. All 61 cases were checked against these rules on 2026-12-25.
+- [ ] **Step 4: Run** `cargo test && cargo clippy --all-targets -- -D warnings && cargo deny check` Expected: all pass, 61 cases covered.
 - [ ] **Step 5: Commit and open the pull request**
 
 ```bash
@@ -436,7 +439,7 @@ func Resolve(ctx context.Context, c *safehttp.Client, hosts []string) (blocked, 
 - DNS: `GET https://security.cloudflare-dns.com/dns-query?name=HOST&type=A` with `accept: application/dns-json`, 6 at a time. An `A` answer of `0.0.0.0` means blocked. `Status` 3 means gone. Anything else is neither.
 - Before using DNS answers, `malware.testcategory.com` must be blocked and `example.com` must not be. Otherwise stop: the filter isn't filtering.
 
-- [ ] **Step 1: Write the failing tests:** `TestEmptyListStopsTheRun`, `TestErrorPageStopsTheRun` (an HTML page served as 200), `TestSplitListFetchesEachPartOnce`, `TestMissingKeyIsNamed`, `TestURLhausColumnByName`, `TestResolveBlockedGoneAndBroken` (`0.0.0.0`, `Status` 3 and `Status` 2), `TestResolveNeedsAWorkingFilter`, and `TestCollectWritesTheWorkFolder` against a fake server for all seven hosts.
+- [ ] **Step 1: Write the failing tests:** `TestEmptyListStopsTheRun`, `TestErrorPageStopsTheRun` (an HTML page served as 200), `TestSplitListFetchesEachPartOnce`, `TestMissingKeyIsNamed`, `TestURLhausColumnByName`, `TestResolveBlockedGoneAndBroken` (`0.0.0.0`, `Status` 3 and `Status` 2), `TestResolveNeedsAWorkingFilter`, `TestPolicyRequiresURLhaus` (`policy/feeds.json` marks it `required`), and `TestCollectWritesTheWorkFolder` against a fake server for all seven hosts.
 - [ ] **Step 2: Run** `go test ./internal/threats ./cmd/...` Expected: does not build.
 - [ ] **Step 3: Implement the lists, the DNS check and the command.**
 - [ ] **Step 4: Run** `go test -race ./... && go vet ./...` Expected: PASS.

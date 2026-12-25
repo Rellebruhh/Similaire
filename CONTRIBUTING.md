@@ -20,6 +20,7 @@ Staying in your own folder is what keeps us from causing each other merge confli
 ## Rules that CI enforces
 
 - No secrets in the repo. Keys go in repository secrets.
+- No invisible characters in any file. They can hide code or instructions from reviewers. Write them as escapes.
 - GitHub Actions are pinned to a full commit, with the version in a comment: `uses: actions/checkout@<40 characters> # v7.0.1`
 - The Go and Rust code is formatted, linted, tested and free of known vulnerabilities.
 
