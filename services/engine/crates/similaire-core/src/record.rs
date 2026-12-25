@@ -90,12 +90,15 @@ pub struct Entry {
 }
 
 /// The schema asks for `YYYY-MM-DDThh:mm:ssZ`, so fractions of a second are cut off.
-fn whole_seconds<S: Serializer>(at: &Timestamp, out: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn whole_seconds<S: Serializer>(at: &Timestamp, out: S) -> Result<S::Ok, S::Error> {
     let cut = Timestamp::from_second(at.as_second()).map_err(serde::ser::Error::custom)?;
     out.collect_str(&cut)
 }
 
-fn whole_seconds_option<S: Serializer>(at: &Option<Timestamp>, out: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn whole_seconds_option<S: Serializer>(
+    at: &Option<Timestamp>,
+    out: S,
+) -> Result<S::Ok, S::Error> {
     match at {
         Some(at) => whole_seconds(at, out),
         None => out.serialize_none(),

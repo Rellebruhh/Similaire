@@ -88,6 +88,9 @@ pub struct Source {
     /// for it.
     #[serde(default)]
     pub edited_by_many: bool,
+    /// Its answer lists everything it has, so an app it no longer names has been taken down there.
+    #[serde(default)]
+    pub complete: bool,
 }
 
 /// One entry of `policy/categories.json`.
@@ -115,9 +118,53 @@ pub struct Policy {
     /// The topics and labels of each category in lower case, in the order of `categories`.
     pub(crate) category_topics: Vec<HashSet<String>>,
     allow: HashSet<String>,
-    /// In lower case.
-    deny: HashSet<String>,
+    deny: Takedowns,
     rank: HashMap<String, usize>,
+}
+
+/// A list of addresses that cover themselves and everything below them. `deny.txt` and the apps that were taken down
+/// earlier are the same kind of list.
+///
+/// A line covers its own address and everything below it, in any capitals: the key itself, keys that go on with `/`, `?`
+/// or `#`, and, for a bare host that is not a shared platform, every subdomain.
+#[derive(Debug, Clone, Default)]
+pub struct Takedowns {
+    /// In lower case.
+    lines: HashSet<String>,
+    shared_hosts: HashSet<String>,
+}
+
+impl Takedowns {
+    pub(crate) fn new(shared_hosts: HashSet<String>) -> Takedowns {
+        Takedowns {
+            lines: HashSet::new(),
+            shared_hosts,
+        }
+    }
+
+    pub(crate) fn insert(&mut self, line: &str) {
+        self.lines.insert(line.to_lowercase());
+    }
+
+    pub fn covers(&self, key: &str) -> bool {
+        let key = key.to_lowercase();
+        let host_end = key.find(['/', '?', '#']).unwrap_or(key.len());
+        let at_boundary = key
+            .char_indices()
+            .filter(|(_, c)| matches!(c, '/' | '?' | '#'))
+            .filter_map(|(i, _)| key.get(..i));
+        if self.lines.contains(&key) || at_boundary.into_iter().any(|p| self.lines.contains(p)) {
+            return true;
+        }
+        let mut host = key.get(..host_end).unwrap_or_default();
+        while let Some((_, parent)) = host.split_once('.') {
+            if self.lines.contains(parent) && !self.shared_hosts.contains(parent) {
+                return true;
+            }
+            host = parent;
+        }
+        false
+    }
 }
 
 /// The lines of a list file: trimmed, without blanks and `#` comments.
@@ -226,10 +273,13 @@ impl Policy {
         let allow: HashSet<String> = key_lines("allow.txt", files.allow, &blocked_links, false)?
             .into_iter()
             .collect();
-        let deny: HashSet<String> = key_lines("deny.txt", files.deny, &blocked_links, true)?
-            .into_iter()
-            .map(|k| k.to_lowercase())
+        let shared_hosts: HashSet<String> = list_lines(files.shared_hosts)
+            .filter_map(|h| crate::threat::host_name(&h))
             .collect();
+        let mut deny = Takedowns::new(shared_hosts.clone());
+        for line in key_lines("deny.txt", files.deny, &blocked_links, true)? {
+            deny.insert(&line);
+        }
 
         // `matchable` turns a dash into a space, so a phrase like `free v-bucks` only matches if both sides went
         // through it.
@@ -270,9 +320,7 @@ impl Policy {
             lures,
             keywords,
             blocked_links,
-            shared_hosts: list_lines(files.shared_hosts)
-                .filter_map(|h| crate::threat::host_name(&h))
-                .collect(),
+            shared_hosts,
             category_topics,
             allow,
             deny,
@@ -297,26 +345,26 @@ impl Policy {
         self.allow.contains(key)
     }
 
-    /// A line of `deny.txt` covers its own address and everything below it, in any capitals: the key itself, keys
-    /// that go on with `/`, `?` or `#`, and, for a bare host that is not a shared platform, every subdomain.
+    /// A line of `deny.txt` covers its own address and everything below it. See `Takedowns`.
     pub fn denies(&self, key: &str) -> bool {
-        let key = key.to_lowercase();
-        let host_end = key.find(['/', '?', '#']).unwrap_or(key.len());
-        let at_boundary = key
-            .char_indices()
-            .filter(|(_, c)| matches!(c, '/' | '?' | '#'))
-            .filter_map(|(i, _)| key.get(..i));
-        if self.deny.contains(&key) || at_boundary.into_iter().any(|p| self.deny.contains(p)) {
-            return true;
-        }
-        let mut host = key.get(..host_end).unwrap_or_default();
-        while let Some((_, parent)) = host.split_once('.') {
-            if self.deny.contains(parent) && !self.shared_hosts.contains(parent) {
-                return true;
-            }
-            host = parent;
-        }
-        false
+        self.deny.covers(key)
+    }
+
+    /// An empty list of takedowns that treats the shared platforms of this policy the way `deny.txt` does.
+    pub fn takedowns(&self) -> Takedowns {
+        Takedowns::new(self.shared_hosts.clone())
+    }
+
+    /// The host is a shared platform, so one bad page there says nothing about the rest.
+    pub fn is_shared_host(&self, host: &str) -> bool {
+        self.shared_hosts.contains(host)
+    }
+
+    /// The source is marked `complete` in `sources.json`.
+    pub fn is_complete(&self, source: &str) -> bool {
+        self.source_rank(source)
+            .and_then(|i| self.sources.get(i))
+            .is_some_and(|s| s.complete)
     }
 
     /// True for a source that anyone can edit, such as Wikidata.

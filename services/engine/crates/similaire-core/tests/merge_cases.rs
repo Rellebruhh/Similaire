@@ -1,0 +1,1451 @@
+// Clippy's allow-*-in-tests only covers #[test] functions, not the helpers beside them.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use jiff::{SignedDuration, Timestamp};
+use similaire_core::{
+    Candidate, Delisted, Entry, Outcome, Policy, PolicyFiles, Pricing, Reason, Run, Signals,
+    SourceRef, Stop, Threats, Waiting, build, entry_id,
+};
+
+const LIMITS: &str = include_str!("../../../../../policy/limits.json");
+const SOURCES: &str = include_str!("../../../../../policy/sources.json");
+const CATEGORIES: &str = include_str!("../../../../../policy/categories.json");
+const LURES: &str = include_str!("../../../../../policy/lures.txt");
+const BLOCKED: &str = include_str!("../../../../../policy/blocked_links.txt");
+const SHARED: &str = include_str!("../../../../../policy/shared_hosts.txt");
+
+const DAY: i64 = 86_400;
+
+fn now() -> Timestamp {
+    "2026-12-25T10:00:00Z".parse().unwrap()
+}
+
+fn days_ago(days: i64) -> Timestamp {
+    now() - SignedDuration::from_secs(days * DAY)
+}
+
+fn policy_from(sources: &str, allow: &str, deny: &str) -> Policy {
+    Policy::parse(&PolicyFiles {
+        limits: LIMITS,
+        sources,
+        categories: CATEGORIES,
+        lures: LURES,
+        blocked_links: BLOCKED,
+        shared_hosts: SHARED,
+        allow,
+        deny,
+    })
+    .unwrap()
+}
+
+fn policy() -> Policy {
+    policy_from(SOURCES, "", "")
+}
+
+#[derive(Default)]
+struct Lists<'a> {
+    domains: &'a str,
+    urls: &'a str,
+    gone_keys: &'a str,
+    gone_hosts: &'a str,
+}
+
+fn threats(policy: &Policy, lists: &Lists) -> Threats {
+    Threats::new(
+        lists.domains,
+        lists.urls,
+        lists.gone_keys,
+        lists.gone_hosts,
+        policy,
+    )
+}
+
+/// A listing from `source` of the app at `url`, old enough to publish.
+fn listing(source: &str, url: &str) -> Candidate {
+    Candidate {
+        source: source.into(),
+        source_url: format!("https://{source}.example/{}", url.replace("https://", "")),
+        name: "Example".into(),
+        tagline: Some("A small app".into()),
+        url: Some(url.into()),
+        repo_url: None,
+        license: None,
+        part: None,
+        topics: vec![],
+        created_at: Some(days_ago(400)),
+        owner_created_at: None,
+        last_activity_at: None,
+        stars: None,
+        hn_points: None,
+        users: None,
+        archived: false,
+        lookup: false,
+    }
+}
+
+fn undated(source: &str, url: &str) -> Candidate {
+    Candidate {
+        created_at: None,
+        ..listing(source, url)
+    }
+}
+
+/// The repo's own record from the `github` source.
+fn record(owner_repo: &str) -> Candidate {
+    Candidate {
+        source: "github".into(),
+        source_url: format!("https://github.com/{owner_repo}"),
+        name: "repo".into(),
+        url: None,
+        repo_url: Some(format!("https://github.com/{owner_repo}")),
+        license: Some("MIT".into()),
+        owner_created_at: Some(days_ago(2000)),
+        stars: Some(120),
+        ..listing("github", "https://github.com/x/y")
+    }
+}
+
+fn lookup(owner_repo: &str) -> Candidate {
+    Candidate {
+        lookup: true,
+        ..record(owner_repo)
+    }
+}
+
+/// An entry of the last catalog.
+fn stored(key: &str, sources: &[(&str, &str)]) -> Entry {
+    let url = format!("https://{key}");
+    Entry {
+        id: entry_id(key),
+        key: key.into(),
+        name: "Stored".into(),
+        tagline: Some("A stored tagline".into()),
+        problem: None,
+        url: url.clone(),
+        repo_url: key.starts_with("github.com/").then_some(url),
+        categories: vec!["developer-tools".into()],
+        tags: vec![],
+        open_source: None,
+        license: None,
+        pricing: Pricing::Unknown,
+        signals: Signals {
+            stars: None,
+            hn_points: None,
+            users: None,
+            last_activity_at: None,
+            archived: false,
+        },
+        sources: sources
+            .iter()
+            .map(|(kind, page)| SourceRef {
+                kind: (*kind).into(),
+                url: (*page).into(),
+            })
+            .collect(),
+        first_seen_at: days_ago(200),
+        checked_at: days_ago(1),
+    }
+}
+
+/// The page `listing` gives as the source of `url`.
+fn page(source: &str, url: &str) -> String {
+    format!("https://{source}.example/{}", url.replace("https://", ""))
+}
+
+fn stored_from(key: &str, source: &str) -> Entry {
+    stored(key, &[(source, &page(source, &format!("https://{key}")))])
+}
+
+/// `n` stored apps of `source`, and today's listings of the first `named` of them.
+fn fillers(source: &str, n: usize, named: usize) -> (Vec<Entry>, Vec<Candidate>) {
+    let keys: Vec<String> = (0..n)
+        .map(|i| format!("filler{i}-{source}.example"))
+        .collect();
+    let entries = keys.iter().map(|k| stored_from(k, source)).collect();
+    let today = keys
+        .iter()
+        .take(named)
+        .map(|k| listing(source, &format!("https://{k}")))
+        .collect();
+    (entries, today)
+}
+
+fn run(candidates: Vec<Candidate>, previous: Vec<Entry>) -> Run {
+    Run {
+        candidates,
+        previous,
+        ..Run::default()
+    }
+}
+
+fn go(run: Run) -> Outcome {
+    let p = policy();
+    build(run, &p, threats(&p, &Lists::default()), now()).unwrap()
+}
+
+fn go_with(run: Run, policy: &Policy, lists: &Lists) -> Result<Outcome, Stop> {
+    build(run, policy, threats(policy, lists), now())
+}
+
+fn keys(outcome: &Outcome) -> BTreeSet<&str> {
+    outcome.entries.iter().map(|e| e.key.as_str()).collect()
+}
+
+fn entry<'a>(outcome: &'a Outcome, key: &str) -> &'a Entry {
+    outcome
+        .entries
+        .iter()
+        .find(|e| e.key == key)
+        .unwrap_or_else(|| panic!("{key} is not published"))
+}
+
+fn names(set: &BTreeSet<Reason>) -> Vec<Reason> {
+    set.iter().copied().collect()
+}
+
+fn held<'a>(outcome: &'a Outcome, key: &str) -> &'a BTreeSet<Reason> {
+    &outcome
+        .held
+        .iter()
+        .find(|h| h.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("{key} is not held"))
+        .reasons
+}
+
+fn waiting_since(first: Timestamp, last: Timestamp) -> Waiting {
+    Waiting {
+        first_seen: first,
+        last_seen: last,
+    }
+}
+
+fn delisted_line(key: &str, reason: Reason, since: Timestamp) -> Delisted {
+    Delisted {
+        key: key.into(),
+        reason,
+        since,
+    }
+}
+
+// --- merging --------------------------------------------------------------------------------------------------------
+
+#[test]
+fn two_sources_become_one_entry() {
+    let mut hn = listing("hackernews", "https://github.com/o/r");
+    hn.url = None;
+    hn.repo_url = Some("https://github.com/o/r".into());
+    let out = go(run(vec![record("o/r"), hn], vec![]));
+    assert_eq!(out.entries.len(), 1);
+    let kinds: Vec<&str> = out.entries[0]
+        .sources
+        .iter()
+        .map(|s| s.kind.as_str())
+        .collect();
+    assert_eq!(kinds, ["github", "hackernews"]);
+}
+
+#[test]
+fn a_claimed_homepage_never_merges() {
+    let mut repo = record("clone/notion-clone");
+    repo.url = Some("https://notion.com".into());
+    let mut cask = listing("homebrew", "https://notion.com");
+    cask.name = "Notion".into();
+    let out = go(run(vec![repo, cask], vec![]));
+    assert_eq!(
+        keys(&out),
+        BTreeSet::from(["github.com/clone/notion-clone", "notion.com"])
+    );
+    assert_eq!(entry(&out, "notion.com").repo_url, None);
+    assert_eq!(entry(&out, "notion.com").sources.len(), 1);
+}
+
+#[test]
+fn first_seen_survives_an_update() {
+    let before = stored_from("good.example", "homebrew");
+    let out = go(run(
+        vec![listing("homebrew", "https://good.example")],
+        vec![before.clone()],
+    ));
+    let e = entry(&out, "good.example");
+    assert_eq!(e.first_seen_at, before.first_seen_at);
+    assert_eq!(e.checked_at, now());
+    assert_eq!(out.new, 0);
+}
+
+#[test]
+fn a_new_app_is_first_seen_now() {
+    let out = go(run(
+        vec![listing("homebrew", "https://good.example")],
+        vec![],
+    ));
+    assert_eq!(entry(&out, "good.example").first_seen_at, now());
+    assert_eq!(out.new, 1);
+}
+
+// --- waiting --------------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_waiting_app_is_remembered() {
+    let p = policy();
+    let candidate = || undated("hackernews", "https://good.example");
+    let day0 = go(run(vec![candidate()], vec![]));
+    assert!(day0.entries.is_empty());
+    assert_eq!(names(held(&day0, "good.example")), [Reason::TooNew]);
+    assert_eq!(
+        day0.waiting.get("good.example"),
+        Some(&waiting_since(now(), now()))
+    );
+
+    // Thirty days to the second is old enough, one second less is not.
+    for (later, published) in [(30 * DAY, true), (30 * DAY - 1, false)] {
+        let again = Run {
+            candidates: vec![candidate()],
+            waiting: day0.waiting.clone(),
+            ..Run::default()
+        };
+        let at = now() + SignedDuration::from_secs(later);
+        let out = build(again, &p, threats(&p, &Lists::default()), at).unwrap();
+        assert_eq!(out.entries.len(), usize::from(published), "{later}");
+        assert_eq!(out.waiting.contains_key("good.example"), !published);
+        if published {
+            assert_eq!(out.entries[0].first_seen_at, now());
+        }
+    }
+}
+
+#[test]
+fn a_waiting_app_survives_quiet_days() {
+    let p = policy();
+    let seen = days_ago(25);
+    let waiting = BTreeMap::from([("good.example".to_owned(), waiting_since(days_ago(30), seen))]);
+    // Not named for 21 days to the second it stays, a second later it is forgotten.
+    for (quiet, stays) in [(21 * DAY, true), (21 * DAY + 1, false)] {
+        let at = seen + SignedDuration::from_secs(quiet);
+        let r = Run {
+            waiting: waiting.clone(),
+            ..Run::default()
+        };
+        let out = build(r, &p, threats(&p, &Lists::default()), at).unwrap();
+        assert_eq!(
+            out.waiting.get("good.example").copied(),
+            stays.then(|| waiting["good.example"])
+        );
+    }
+}
+
+#[test]
+fn a_waiting_app_that_is_seen_again_keeps_its_first_day() {
+    let waiting = BTreeMap::from([(
+        "good.example".to_owned(),
+        waiting_since(days_ago(10), days_ago(3)),
+    )]);
+    let r = Run {
+        candidates: vec![undated("hackernews", "https://good.example")],
+        waiting,
+        ..Run::default()
+    };
+    let out = go(r);
+    assert_eq!(
+        out.waiting["good.example"],
+        waiting_since(days_ago(10), now())
+    );
+}
+
+#[test]
+fn bait_does_not_restart_the_wait() {
+    let p = policy();
+    let mut bait = undated("hackernews", "https://good.example");
+    bait.name = "Free keygen".into();
+    let mut waiting = BTreeMap::new();
+    let first = now();
+    for day in [0, 10, 31, 62] {
+        let at = first + SignedDuration::from_secs(day * DAY);
+        let r = Run {
+            candidates: vec![bait.clone()],
+            waiting: waiting.clone(),
+            ..Run::default()
+        };
+        let out = build(r, &p, threats(&p, &Lists::default()), at).unwrap();
+        let reasons = held(&out, "good.example");
+        assert!(reasons.contains(&Reason::LureText), "{day}");
+        assert_eq!(reasons.contains(&Reason::TooNew), day < 30, "{day}");
+        waiting = out.waiting;
+        assert_eq!(waiting["good.example"].first_seen, first, "{day}");
+        assert_eq!(waiting["good.example"].last_seen, at, "{day}");
+    }
+}
+
+#[test]
+fn only_too_new_apps_start_waiting() {
+    let mut bait = listing("hackernews", "https://good.example");
+    bait.name = "Free keygen".into();
+    let out = go(run(vec![bait], vec![]));
+    assert!(out.waiting.is_empty());
+    assert_eq!(names(held(&out, "good.example")), [Reason::LureText]);
+}
+
+#[test]
+fn malware_found_while_waiting_stays_out() {
+    let p = policy();
+    let candidate = || undated("hackernews", "https://good.example");
+    let listed = Lists {
+        domains: "good.example",
+        ..Lists::default()
+    };
+    let day10 = now() + SignedDuration::from_secs(10 * DAY);
+    let out = build(
+        run(vec![candidate()], vec![]),
+        &p,
+        threats(&p, &listed),
+        day10,
+    )
+    .unwrap();
+    assert!(out.waiting.is_empty(), "taken down, so no longer waiting");
+    assert_eq!(
+        out.delisted,
+        vec![delisted_line("good.example", Reason::ThreatListed, day10)]
+    );
+
+    // URLhaus forgets after 30 days. The app must not come back with the wait.
+    let day40 = now() + SignedDuration::from_secs(40 * DAY);
+    let again = Run {
+        candidates: vec![candidate()],
+        delisted: out.delisted.clone(),
+        waiting: BTreeMap::from([("good.example".to_owned(), waiting_since(now(), day10))]),
+        ..Run::default()
+    };
+    let out = build(again, &p, threats(&p, &Lists::default()), day40).unwrap();
+    assert!(out.entries.is_empty());
+    assert!(held(&out, "good.example").contains(&Reason::Delisted));
+    assert!(out.waiting.is_empty());
+    assert_eq!(out.delisted.len(), 1);
+    assert_eq!(out.delisted[0].since, day10, "since never changes");
+}
+
+// --- what earlier runs know -----------------------------------------------------------------------------------------
+
+#[test]
+fn an_old_entry_is_checked_again() {
+    let p = policy();
+    let listed = Lists {
+        domains: "good.example",
+        ..Lists::default()
+    };
+    let (mut previous, _) = fillers("homebrew", 20, 0);
+    previous.push(stored_from("good.example", "homebrew"));
+    let out = go_with(run(vec![], previous), &p, &listed).unwrap();
+    assert!(!keys(&out).contains("good.example"));
+    assert_eq!(out.entries.len(), 20);
+    assert_eq!(
+        out.delisted,
+        vec![delisted_line("good.example", Reason::ThreatListed, now())]
+    );
+    assert_eq!(
+        out.left,
+        vec![similaire_core::Left {
+            key: "good.example".into(),
+            reasons: BTreeSet::from([Reason::ThreatListed])
+        }]
+    );
+}
+
+#[test]
+fn a_silent_source_keeps_its_apps() {
+    let before = stored_from("good.example", "flathub");
+    let out = go(run(vec![], vec![before.clone()]));
+    let e = entry(&out, "good.example");
+    assert_eq!(e.checked_at, now());
+    assert_eq!(e.first_seen_at, before.first_seen_at);
+    assert_eq!(e.name, "Stored");
+    assert_eq!(e.sources, before.sources);
+}
+
+#[test]
+fn a_store_takedown_is_followed() {
+    let (mut previous, mut today) = fillers("open-vsx", 20, 19);
+    previous.push(stored_from("gone.example", "open-vsx"));
+    let _ = &mut today;
+    let r = Run {
+        candidates: today.clone(),
+        previous: previous.clone(),
+        answered: BTreeSet::from(["open-vsx".to_owned()]),
+        ..Run::default()
+    };
+    let out = go(r);
+    assert!(!keys(&out).contains("gone.example"));
+    assert!(!keys(&out).contains("filler19-open-vsx.example"));
+    assert_eq!(out.entries.len(), 19);
+    assert!(
+        out.delisted.is_empty(),
+        "a takedown by the store is not ours"
+    );
+    assert!(out.doubted.is_empty());
+    // The same without an answer: the store is only silent.
+    let silent = go(run(today, previous));
+    assert!(keys(&silent).contains("gone.example"));
+}
+
+#[test]
+fn only_a_complete_source_can_take_an_app_down() {
+    // Hacker News answered, but it never lists everything.
+    let (mut previous, today) = fillers("hackernews", 20, 20);
+    previous.push(stored_from("old.example", "hackernews"));
+    let r = Run {
+        candidates: today,
+        previous,
+        answered: BTreeSet::from(["hackernews".to_owned()]),
+        ..Run::default()
+    };
+    assert_eq!(go(r).entries.len(), 21);
+}
+
+#[test]
+fn a_page_taken_down_is_followed() {
+    let (mut previous, today) = fillers("peerpush", 20, 20);
+    let gone = stored_from("gone.example", "peerpush");
+    let gone_page = gone.sources[0].url.clone();
+    previous.push(gone);
+    let r = Run {
+        candidates: today,
+        previous,
+        gone_pages: BTreeSet::from([gone_page]),
+        ..Run::default()
+    };
+    let out = go(r);
+    assert!(!keys(&out).contains("gone.example"));
+    assert_eq!(out.entries.len(), 20);
+    assert!(out.delisted.is_empty());
+}
+
+#[test]
+fn one_source_left_is_enough() {
+    let (mut previous, mut today) = fillers("flathub", 20, 20);
+    previous.push(stored(
+        "both.example",
+        &[
+            ("flathub", "https://flathub.example/both"),
+            ("peerpush", "https://peerpush.example/both"),
+        ],
+    ));
+    today.push(listing("peerpush", "https://both.example"));
+    let r = Run {
+        candidates: today,
+        previous,
+        answered: BTreeSet::from(["flathub".to_owned()]),
+        ..Run::default()
+    };
+    let out = go(r);
+    let sources: Vec<&str> = entry(&out, "both.example")
+        .sources
+        .iter()
+        .map(|s| s.kind.as_str())
+        .collect();
+    assert_eq!(sources, ["peerpush"]);
+}
+
+#[test]
+fn a_half_empty_answer_removes_nothing() {
+    for (named, doubted) in [(89, true), (90, false)] {
+        let (previous, today) = fillers("flathub", 100, named);
+        let r = Run {
+            candidates: today,
+            previous,
+            answered: BTreeSet::from(["flathub".to_owned()]),
+            ..Run::default()
+        };
+        let out = go(r);
+        if doubted {
+            assert_eq!(out.entries.len(), 100);
+            assert_eq!(
+                out.doubted,
+                vec![similaire_core::Doubt {
+                    source: "flathub".into(),
+                    missing: 11,
+                    new: 0
+                }]
+            );
+        } else {
+            assert_eq!(out.entries.len(), 90);
+            assert!(out.doubted.is_empty());
+            assert_eq!(out.left.len(), 10);
+        }
+    }
+}
+
+#[test]
+fn pages_taken_down_count_towards_the_doubt() {
+    let (previous, today) = fillers("peerpush", 100, 100);
+    let gone: BTreeSet<String> = previous
+        .iter()
+        .take(11)
+        .map(|e| e.sources[0].url.clone())
+        .collect();
+    let r = Run {
+        candidates: today[11..].to_vec(),
+        previous,
+        gone_pages: gone,
+        ..Run::default()
+    };
+    let out = go(r);
+    assert_eq!(out.entries.len(), 100);
+    assert_eq!(out.doubted.len(), 1);
+    assert_eq!(out.doubted[0].source, "peerpush");
+    assert_eq!(out.doubted[0].missing, 11);
+}
+
+#[test]
+fn a_removed_source_takes_its_apps() {
+    let (mut previous, today) = fillers("homebrew", 20, 20);
+    previous.push(stored_from("old.example", "retired-index"));
+    let out = go(run(today, previous));
+    assert!(!keys(&out).contains("old.example"));
+    assert!(out.delisted.is_empty());
+    assert_eq!(out.left.len(), 1);
+    assert!(
+        out.left[0].reasons.is_empty(),
+        "no source lists it any more"
+    );
+}
+
+#[test]
+fn an_app_dropped_from_the_policy_is_not_a_doubt() {
+    // 15 of 100 stored apps come from a source that was removed: more than the 10% a source may lose.
+    let (mut previous, today) = fillers("homebrew", 85, 85);
+    for i in 0..15 {
+        previous.push(stored_from(&format!("old{i}.example"), "retired-index"));
+    }
+    let out = go(run(today, previous));
+    assert_eq!(out.entries.len(), 85);
+    assert!(out.doubted.is_empty());
+}
+
+#[test]
+fn a_big_change_believes_every_answer() {
+    let (previous, today) = fillers("flathub", 100, 50);
+    let r = Run {
+        candidates: today,
+        previous,
+        answered: BTreeSet::from(["flathub".to_owned()]),
+        big_change: true,
+        ..Run::default()
+    };
+    let out = go(r);
+    assert_eq!(out.entries.len(), 50);
+    assert!(out.doubted.is_empty());
+}
+
+// --- silent sources -------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_silent_store_still_speaks() {
+    let mut before = stored_from("good.example", "flathub");
+    before.categories = vec!["games".into()];
+    before.tags = vec!["rust".into()];
+    let mut stranger = undated("peerpush", "https://good.example");
+    stranger.name = "Free keygen tool".into();
+    stranger.tagline = Some("Download the crack".into());
+    let out = go(run(vec![stranger], vec![before]));
+    let e = entry(&out, "good.example");
+    assert_eq!(e.name, "Stored");
+    assert_eq!(e.tagline.as_deref(), Some("A stored tagline"));
+    assert_eq!(e.url, "https://good.example/");
+    assert_eq!(e.categories, ["games"]);
+    assert_eq!(e.tags, ["rust"]);
+    let kinds: Vec<&str> = e.sources.iter().map(|s| s.kind.as_str()).collect();
+    assert_eq!(kinds, ["flathub", "peerpush"]);
+}
+
+#[test]
+fn a_weekly_source_keeps_its_name() {
+    let before = stored_from("good.example", "wikidata");
+    let mut page = listing("peerpush", "https://good.example");
+    page.name = "Renamed by a stranger".into();
+    page.created_at = Some(before.first_seen_at + SignedDuration::from_secs(5 * DAY));
+    let out = go(run(vec![page], vec![before]));
+    assert_eq!(entry(&out, "good.example").name, "Stored");
+    // Once Wikidata answers without the app, the page speaks for itself.
+    let (mut previous, today) = fillers("wikidata", 20, 20);
+    let mut dropped = stored_from("good.example", "wikidata");
+    dropped.sources.push(SourceRef {
+        kind: "peerpush".into(),
+        url: "https://peerpush.example/good.example".into(),
+    });
+    previous.push(dropped);
+    let mut page = listing("peerpush", "https://good.example");
+    page.name = "Renamed by a stranger".into();
+    let mut candidates = today;
+    candidates.push(page);
+    let r = Run {
+        candidates,
+        previous,
+        answered: BTreeSet::from(["wikidata".to_owned()]),
+        ..Run::default()
+    };
+    assert_eq!(entry(&go(r), "good.example").name, "Renamed by a stranger");
+}
+
+#[test]
+fn a_stored_name_keeps_its_age_among_strangers() {
+    // Nobody reviews either source. The stored entry is as old as the app was in the catalog, so a newer page can't
+    // take the name from it.
+    let before = stored_from("good.example", "hackernews");
+    let mut page = listing("peerpush", "https://good.example");
+    page.name = "Renamed by a stranger".into();
+    page.created_at = Some(before.first_seen_at + SignedDuration::from_secs(5 * DAY));
+    let out = go(run(vec![page], vec![before]));
+    assert_eq!(entry(&out, "good.example").name, "Stored");
+}
+
+#[test]
+fn a_silent_source_keeps_its_numbers() {
+    let mut before = stored(
+        "good.example",
+        &[
+            ("flathub", "https://flathub.example/good"),
+            ("peerpush", "https://peerpush.example/good"),
+        ],
+    );
+    before.signals.users = Some(1000);
+    before.signals.stars = Some(80);
+    before.signals.last_activity_at = Some(days_ago(10));
+    before.categories = vec!["games".into(), "no-longer-a-category".into()];
+    let mut page = listing("peerpush", "https://good.example");
+    page.stars = Some(10);
+    page.last_activity_at = Some(days_ago(50));
+
+    let out = go(run(vec![page.clone()], vec![before.clone()]));
+    let e = entry(&out, "good.example");
+    assert_eq!(e.signals.users, Some(1000), "nobody reports users today");
+    assert_eq!(e.signals.stars, Some(10), "today's number wins");
+    assert_eq!(
+        e.signals.last_activity_at,
+        Some(days_ago(10)),
+        "the later date"
+    );
+    assert_eq!(
+        e.categories,
+        ["games"],
+        "stored, without a slug that is gone"
+    );
+
+    // The store answered without the app: everything comes from today.
+    let (mut previous, mut today) = fillers("flathub", 20, 20);
+    previous.push(before);
+    today.push(page);
+    let r = Run {
+        candidates: today,
+        previous,
+        answered: BTreeSet::from(["flathub".to_owned()]),
+        ..Run::default()
+    };
+    let out = go(r);
+    let e = entry(&out, "good.example");
+    assert_eq!(e.signals.users, None);
+    assert_eq!(e.signals.last_activity_at, Some(days_ago(50)));
+    assert_ne!(e.categories, ["games"]);
+}
+
+#[test]
+fn losing_the_last_store_needs_an_age() {
+    for (first_seen, reasons) in [(days_ago(5), vec![Reason::TooNew]), (days_ago(40), vec![])] {
+        let (mut previous, mut today) = fillers("flathub", 20, 20);
+        let mut app = stored(
+            "both.example",
+            &[
+                ("flathub", "https://flathub.example/both"),
+                ("peerpush", "https://peerpush.example/both"),
+            ],
+        );
+        app.first_seen_at = first_seen;
+        previous.push(app);
+        today.push(undated("peerpush", "https://both.example"));
+        let r = Run {
+            candidates: today,
+            previous,
+            answered: BTreeSet::from(["flathub".to_owned()]),
+            ..Run::default()
+        };
+        let out = go(r);
+        if reasons.is_empty() {
+            assert_eq!(entry(&out, "both.example").first_seen_at, first_seen);
+        } else {
+            assert_eq!(names(held(&out, "both.example")), reasons);
+            assert!(out.waiting.contains_key("both.example"));
+        }
+    }
+}
+
+#[test]
+fn a_silent_reviewed_source_still_vouches_for_the_age() {
+    // Flathub is silent, so it still speaks and the app needs no age of its own.
+    let mut app = stored_from("both.example", "flathub");
+    app.first_seen_at = days_ago(5);
+    let out = go(run(
+        vec![undated("peerpush", "https://both.example")],
+        vec![app],
+    ));
+    assert!(keys(&out).contains("both.example"));
+}
+
+// --- repos ----------------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_repo_registered_again_leaves() {
+    let (mut previous, today) = fillers("homebrew", 20, 20);
+    previous.push(stored_from("github.com/o/r", "hackernews"));
+    let mut fresh = lookup("o/r");
+    fresh.created_at = Some(days_ago(3));
+    let mut candidates = today;
+    candidates.push(fresh);
+    let out = go(run(candidates, previous));
+    assert_eq!(out.entries.len(), 20);
+    assert!(!keys(&out).contains("github.com/o/r"));
+    assert!(out.waiting.contains_key("github.com/o/r"));
+    assert!(held(&out, "github.com/o/r").contains(&Reason::TooNew));
+}
+
+#[test]
+fn a_search_result_stays_while_the_repo_exists() {
+    let before = stored_from("github.com/o/r", "github");
+    let mut today = lookup("o/r");
+    today.stars = Some(999);
+    let out = go(run(vec![today], vec![before]));
+    let e = entry(&out, "github.com/o/r");
+    assert_eq!(e.signals.stars, Some(999));
+    let kinds: Vec<&str> = e.sources.iter().map(|s| s.kind.as_str()).collect();
+    assert_eq!(kinds, ["github"]);
+}
+
+#[test]
+fn a_lookup_alone_is_nothing() {
+    let out = go(run(vec![lookup("o/r")], vec![]));
+    assert!(out.entries.is_empty());
+    assert!(out.held.is_empty());
+    assert!(out.waiting.is_empty());
+    assert!(out.delisted.is_empty());
+    // Not even when something stored names the repo and nothing else does.
+    let wait = BTreeMap::from([(
+        "github.com/o/r".to_owned(),
+        waiting_since(days_ago(3), days_ago(1)),
+    )]);
+    let r = Run {
+        candidates: vec![lookup("o/r")],
+        waiting: wait.clone(),
+        ..Run::default()
+    };
+    let out = go(r);
+    assert!(out.entries.is_empty() && out.held.is_empty());
+    assert_eq!(out.waiting, wait, "a lookup is not a sighting");
+}
+
+#[test]
+fn products_in_one_repo_use_its_record() {
+    let cask = |part: &str| Candidate {
+        url: None,
+        repo_url: Some("https://github.com/o/r".into()),
+        part: Some(part.into()),
+        ..listing("homebrew", "https://github.com/o/r")
+    };
+    let p = policy();
+    let out = go(run(vec![lookup("o/r"), cask("tool"), cask("app")], vec![]));
+    assert_eq!(
+        keys(&out),
+        BTreeSet::from(["github.com/o/r#app", "github.com/o/r#tool"])
+    );
+    // The lookup is not a place the app was listed.
+    assert_eq!(out.entries[0].sources.len(), 1);
+
+    // The repo is gone: both leave, and the whole repo is remembered by its products' keys.
+    let (mut previous, _) = fillers("homebrew", 20, 0);
+    previous.extend(out.entries.clone());
+    let lists = Lists {
+        gone_keys: "github.com/o/r",
+        ..Lists::default()
+    };
+    let gone = go_with(run(vec![], previous), &p, &lists).unwrap();
+    assert_eq!(gone.entries.len(), 20);
+    let lines: Vec<(&str, Reason)> = gone
+        .delisted
+        .iter()
+        .map(|d| (d.key.as_str(), d.reason))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("github.com/o/r#app", Reason::Gone),
+            ("github.com/o/r#tool", Reason::Gone)
+        ]
+    );
+}
+
+#[test]
+fn an_unchecked_repo_stops_the_run() {
+    let p = policy();
+    let previous = vec![stored_from("github.com/o/r", "github")];
+    for big_change in [false, true] {
+        let r = Run {
+            previous: previous.clone(),
+            big_change,
+            ..Run::default()
+        };
+        let stop = go_with(r, &p, &Lists::default()).unwrap_err();
+        assert_eq!(
+            stop,
+            Stop::NotRefreshed {
+                key: "github.com/o/r".into()
+            }
+        );
+    }
+    // Looked up, even only as a lookup, or known to be gone, or looked up under its repo for a product.
+    let looked = go_with(
+        run(vec![lookup("o/r")], previous.clone()),
+        &p,
+        &Lists::default(),
+    );
+    assert!(looked.is_ok());
+    let gone = Lists {
+        gone_keys: "github.com/o/r",
+        ..Lists::default()
+    };
+    let (mut with_others, _) = fillers("homebrew", 20, 0);
+    with_others.extend(previous);
+    let out = go_with(run(vec![], with_others), &p, &gone).unwrap();
+    assert_eq!(
+        out.delisted,
+        vec![delisted_line("github.com/o/r", Reason::Gone, now())]
+    );
+    let product = vec![stored_from("github.com/o/r#tool", "homebrew")];
+    // A record that names a product is still the record of its repo.
+    let mut named = record("o/r");
+    named.part = Some("tool".into());
+    assert!(go_with(run(vec![named], product.clone()), &p, &Lists::default()).is_ok());
+    assert!(
+        go_with(
+            run(vec![lookup("o/r")], product.clone()),
+            &p,
+            &Lists::default()
+        )
+        .is_ok()
+    );
+    assert!(go_with(run(vec![], product), &p, &Lists::default()).is_err());
+}
+
+#[test]
+fn another_hosts_repo_needs_no_lookup() {
+    let previous = vec![stored_from("gitlab.com/o/r", "homebrew")];
+    assert!(go_with(run(vec![], previous), &policy(), &Lists::default()).is_ok());
+}
+
+// --- takedowns ------------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_takedown_sticks() {
+    let line = delisted_line("good.example", Reason::ThreatListed, days_ago(60));
+    let candidate = || listing("homebrew", "https://good.example");
+    let r = || Run {
+        candidates: vec![candidate()],
+        delisted: vec![line.clone()],
+        ..Run::default()
+    };
+    let out = go(r());
+    assert!(out.entries.is_empty());
+    assert_eq!(names(held(&out, "good.example")), [Reason::Delisted]);
+    assert_eq!(out.delisted, vec![line.clone()]);
+
+    let allowed = policy_from(SOURCES, "good.example", "");
+    let out = go_with(r(), &allowed, &Lists::default()).unwrap();
+    assert_eq!(keys(&out), BTreeSet::from(["good.example"]));
+    assert!(out.delisted.is_empty(), "the line leaves with its app");
+}
+
+#[test]
+fn a_line_only_leaves_for_exactly_its_key() {
+    let line = delisted_line("evil.example", Reason::Denied, days_ago(60));
+    let allowed = policy_from(SOURCES, "evil.example/app", "");
+    let r = Run {
+        candidates: vec![listing("homebrew", "https://evil.example/app")],
+        delisted: vec![line.clone()],
+        ..Run::default()
+    };
+    let out = go_with(r, &allowed, &Lists::default()).unwrap();
+    assert_eq!(keys(&out), BTreeSet::from(["evil.example/app"]));
+    assert_eq!(out.delisted, vec![line]);
+}
+
+#[test]
+fn a_takedown_covers_what_is_below() {
+    let r = Run {
+        candidates: vec![
+            listing("homebrew", "https://evil.example/app"),
+            listing("homebrew", "https://x.evil.example"),
+            listing("homebrew", "https://notevil.example"),
+        ],
+        delisted: vec![delisted_line("evil.example", Reason::Denied, days_ago(3))],
+        ..Run::default()
+    };
+    let out = go(r);
+    assert_eq!(keys(&out), BTreeSet::from(["notevil.example"]));
+    assert_eq!(
+        held(&out, "evil.example/app"),
+        &BTreeSet::from([Reason::Delisted])
+    );
+    assert_eq!(
+        held(&out, "x.evil.example"),
+        &BTreeSet::from([Reason::Delisted])
+    );
+    assert_eq!(out.delisted.len(), 1, "nothing is added that a line covers");
+}
+
+#[test]
+fn every_app_taken_down_today_is_remembered_whether_it_was_published_or_not() {
+    let p = policy_from(SOURCES, "", "denied.example");
+    let lists = Lists {
+        domains: "threat.example",
+        gone_keys: "github.com/o/gone",
+        ..Lists::default()
+    };
+    let (mut previous, _) = fillers("homebrew", 20, 0);
+    previous.push(stored_from("threat.example/app", "homebrew"));
+    let r = Run {
+        candidates: vec![
+            listing("homebrew", "https://denied.example/app"),
+            undated("peerpush", "https://threat.example/young"),
+            record("o/gone"),
+        ],
+        previous,
+        ..Run::default()
+    };
+    let out = go_with(r, &p, &lists).unwrap();
+    let lines: Vec<(&str, Reason)> = out
+        .delisted
+        .iter()
+        .map(|d| (d.key.as_str(), d.reason))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("denied.example/app", Reason::Denied),
+            ("github.com/o/gone", Reason::Gone),
+            ("threat.example/app", Reason::ThreatListed),
+            ("threat.example/young", Reason::ThreatListed),
+        ]
+    );
+    assert!(out.delisted.iter().all(|d| d.since == now()));
+}
+
+#[test]
+fn the_first_reason_that_applies_is_the_one_remembered() {
+    let p = policy_from(SOURCES, "", "both.example");
+    let lists = Lists {
+        domains: "both.example",
+        gone_hosts: "both.example",
+        ..Lists::default()
+    };
+    let r = run(vec![listing("homebrew", "https://both.example")], vec![]);
+    let out = go_with(r, &p, &lists).unwrap();
+    assert_eq!(out.delisted.len(), 1);
+    assert_eq!(out.delisted[0].reason, Reason::Denied);
+}
+
+#[test]
+fn a_dead_host_is_remembered_as_a_host() {
+    let lists = Lists {
+        gone_hosts: "dead.example",
+        ..Lists::default()
+    };
+    let r = run(
+        vec![listing("homebrew", "https://dead.example/app")],
+        vec![],
+    );
+    let out = go_with(r, &policy(), &lists).unwrap();
+    assert_eq!(
+        out.delisted,
+        vec![delisted_line("dead.example", Reason::Gone, now())]
+    );
+}
+
+#[test]
+fn a_shared_platform_is_never_remembered_as_a_host() {
+    let lists = Lists {
+        gone_hosts: "github.io\nsites.google.com",
+        ..Lists::default()
+    };
+    let r = run(
+        vec![
+            listing("homebrew", "https://github.io/app"),
+            listing("homebrew", "https://sites.google.com"),
+        ],
+        vec![],
+    );
+    let out = go_with(r, &policy(), &lists).unwrap();
+    assert!(out.entries.is_empty());
+    assert!(out.delisted.is_empty());
+}
+
+#[test]
+fn a_taken_down_address_is_not_added_twice() {
+    let lists = Lists {
+        domains: "evil.example",
+        ..Lists::default()
+    };
+    let line = delisted_line("evil.example", Reason::Denied, days_ago(9));
+    let r = Run {
+        candidates: vec![listing("homebrew", "https://evil.example/app")],
+        delisted: vec![line.clone()],
+        ..Run::default()
+    };
+    let out = go_with(r, &policy(), &lists).unwrap();
+    assert_eq!(out.delisted, vec![line]);
+}
+
+#[test]
+fn an_expired_homepage_is_not_used_again() {
+    let p = policy();
+    let mut repo = record("o/r");
+    repo.url = Some("https://dead.example/".into());
+    let dead = Lists {
+        gone_hosts: "dead.example",
+        ..Lists::default()
+    };
+    let out = go_with(run(vec![repo.clone()], vec![]), &p, &dead).unwrap();
+    assert_eq!(entry(&out, "github.com/o/r").url, "https://github.com/o/r");
+    assert_eq!(
+        out.delisted,
+        vec![delisted_line("dead.example", Reason::Gone, now())],
+        "the app stays, the host is remembered"
+    );
+
+    // A month later the name resolves again.
+    let again = |policy: &Policy| {
+        let r = Run {
+            candidates: vec![repo.clone()],
+            delisted: out.delisted.clone(),
+            ..Run::default()
+        };
+        go_with(r, policy, &Lists::default()).unwrap()
+    };
+    let later = again(&p);
+    assert_eq!(
+        entry(&later, "github.com/o/r").url,
+        "https://github.com/o/r"
+    );
+    let allowed = policy_from(SOURCES, "dead.example", "");
+    assert_eq!(
+        entry(&again(&allowed), "github.com/o/r").url,
+        "https://dead.example/"
+    );
+}
+
+// --- floods and surprises -------------------------------------------------------------------------------------------
+
+fn many(source: &str, n: usize, undated_listings: bool) -> Vec<Candidate> {
+    (0..n)
+        .map(|i| {
+            let url = format!("https://app{i}-{source}.example");
+            if undated_listings {
+                undated(source, &url)
+            } else {
+                listing(source, &url)
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_flood_stays_in_its_source() {
+    let mut candidates = many("peerpush", 3001, false);
+    candidates.push(listing("hackernews", "https://honest.example"));
+    let out = go(run(candidates, vec![]));
+    assert_eq!(keys(&out), BTreeSet::from(["honest.example"]));
+    assert_eq!(
+        out.doubted,
+        vec![similaire_core::Doubt {
+            source: "peerpush".into(),
+            missing: 0,
+            new: 3001
+        }]
+    );
+    assert!(out.held.is_empty() && out.waiting.is_empty() && out.delisted.is_empty());
+
+    assert_eq!(
+        go(run(many("peerpush", 3000, false), vec![])).entries.len(),
+        3000
+    );
+    let big = Run {
+        candidates: many("peerpush", 3001, false),
+        big_change: true,
+        ..Run::default()
+    };
+    let out = go(big);
+    assert_eq!(out.entries.len(), 3001);
+    assert!(out.doubted.is_empty());
+}
+
+#[test]
+fn apps_that_start_waiting_count_as_new_too() {
+    let out = go(run(many("peerpush", 3001, true), vec![]));
+    assert!(out.waiting.is_empty() && out.held.is_empty());
+    assert_eq!(out.doubted.len(), 1);
+    let out = go(run(many("peerpush", 3000, true), vec![]));
+    assert_eq!(out.waiting.len(), 3000);
+}
+
+#[test]
+fn a_flood_counts_towards_the_most_trusted_source() {
+    let mut candidates = Vec::new();
+    for i in 0..3001 {
+        let url = format!("https://app{i}.example");
+        candidates.push(listing("peerpush", &url));
+        candidates.push(listing("homebrew", &url));
+    }
+    let out = go(run(candidates, vec![]));
+    assert!(out.entries.is_empty());
+    let sources: Vec<&str> = out.doubted.iter().map(|d| d.source.as_str()).collect();
+    assert_eq!(sources, ["homebrew"]);
+}
+
+#[test]
+fn a_lookup_is_no_part_of_a_flood() {
+    // Each app is listed by peerpush. The repo records are lookups of the github source, which does not count.
+    let mut candidates = Vec::new();
+    for i in 0..3001 {
+        let mut c = listing("peerpush", "https://github.com/o/r");
+        c.url = None;
+        c.repo_url = Some(format!("https://github.com/o/r{i}"));
+        candidates.push(c);
+        candidates.push(lookup(&format!("o/r{i}")));
+    }
+    let out = go(run(candidates, vec![]));
+    let sources: Vec<&str> = out.doubted.iter().map(|d| d.source.as_str()).collect();
+    assert_eq!(sources, ["peerpush"]);
+}
+
+#[test]
+fn apps_whose_wait_ends_are_not_a_flood() {
+    let waiting: BTreeMap<String, Waiting> = (0..5000)
+        .map(|i| {
+            (
+                format!("app{i}-peerpush.example"),
+                waiting_since(days_ago(40), days_ago(1)),
+            )
+        })
+        .collect();
+    let r = Run {
+        candidates: many("peerpush", 5000, true),
+        waiting,
+        ..Run::default()
+    };
+    let out = go(r);
+    assert_eq!(out.entries.len(), 5000);
+    assert!(out.waiting.is_empty());
+    assert!(out.doubted.is_empty());
+}
+
+#[test]
+fn apps_under_a_takedown_are_not_a_flood() {
+    // They would go into `delisted` if they were not covered by a line already.
+    let lists = Lists {
+        domains: "evil.example",
+        ..Lists::default()
+    };
+    let candidates = (0..3001)
+        .map(|i| listing("peerpush", &format!("https://app{i}.evil.example")))
+        .collect();
+    let r = Run {
+        candidates,
+        delisted: vec![delisted_line(
+            "evil.example",
+            Reason::ThreatListed,
+            days_ago(3),
+        )],
+        ..Run::default()
+    };
+    let out = go_with(r, &policy(), &lists).unwrap();
+    assert!(out.doubted.is_empty());
+    assert_eq!(out.held.len(), 3001);
+    assert_eq!(out.delisted.len(), 1);
+}
+
+#[test]
+fn a_flood_does_not_stop_a_takedown() {
+    let line = delisted_line("evil.example", Reason::Denied, days_ago(3));
+    let (mut previous, today) = fillers("homebrew", 20, 20);
+    previous.push(stored_from("evil.example/old", "hackernews"));
+    let mut candidates = many("peerpush", 3001, false);
+    candidates.extend(today);
+    let r = Run {
+        candidates,
+        delisted: vec![line.clone()],
+        previous,
+        ..Run::default()
+    };
+    let out = go(r);
+    assert_eq!(out.entries.len(), 20);
+    assert_eq!(out.doubted.len(), 1);
+    assert_eq!(out.left.len(), 1);
+    assert_eq!(
+        held(&out, "evil.example/old")
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        [Reason::Delisted]
+    );
+    assert_eq!(out.delisted, vec![line]);
+}
+
+#[test]
+fn a_flood_of_dead_links_is_not_remembered() {
+    let hosts: Vec<String> = (0..3001)
+        .map(|i| format!("app{i}-peerpush.example"))
+        .collect();
+    let lists = Lists {
+        gone_hosts: &hosts.join("\n"),
+        ..Lists::default()
+    };
+    let p = policy();
+    let out = go_with(run(many("peerpush", 3001, false), vec![]), &p, &lists).unwrap();
+    assert!(out.delisted.is_empty());
+    assert_eq!(out.doubted.len(), 1);
+    let out = go_with(run(many("peerpush", 3000, false), vec![]), &p, &lists).unwrap();
+    assert_eq!(out.delisted.len(), 3000);
+}
+
+#[test]
+fn too_many_removed_apps_stop_the_run() {
+    let p = policy();
+    for (listed, stops) in [(21, true), (20, false)] {
+        let (previous, _) = fillers("homebrew", 100, 0);
+        let domains: Vec<String> = (0..listed)
+            .map(|i| format!("filler{i}-homebrew.example"))
+            .collect();
+        let lists = Lists {
+            domains: &domains.join("\n"),
+            ..Lists::default()
+        };
+        let result = go_with(run(vec![], previous), &p, &lists);
+        if stops {
+            let Err(Stop::TooManyRemoved {
+                removed,
+                previous,
+                by_source,
+            }) = result
+            else {
+                panic!("expected a stop")
+            };
+            assert_eq!((removed, previous), (21, 100));
+            assert_eq!(
+                by_source["homebrew"],
+                similaire_core::SourceLoss {
+                    stored: 100,
+                    left: 21
+                }
+            );
+        } else {
+            assert_eq!(result.unwrap().entries.len(), 80);
+        }
+    }
+    // The limit is skipped for a big change.
+    let (previous, _) = fillers("homebrew", 100, 0);
+    let all: Vec<String> = (0..100)
+        .map(|i| format!("filler{i}-homebrew.example"))
+        .collect();
+    let lists = Lists {
+        domains: &all.join("\n"),
+        ..Lists::default()
+    };
+    let r = Run {
+        previous,
+        big_change: true,
+        ..Run::default()
+    };
+    assert!(go_with(r, &p, &lists).unwrap().entries.is_empty());
+}
+
+// --- bad input and output order -------------------------------------------------------------------------------------
+
+#[test]
+fn one_hostile_listing_makes_no_app_vanish() {
+    let (previous, today) = fillers("homebrew", 20, 20);
+    let mut hostile = listing("peerpush", "https://filler0-homebrew.example");
+    hostile.name = "Free keygen".into();
+    hostile.url = Some("http://insecure.example/".into());
+    let mut junk = listing("peerpush", "ftp://nothing");
+    junk.name = "junk".into();
+    let mut candidates = today;
+    candidates.extend([hostile.clone(), junk.clone()]);
+    let out = go(run(candidates, previous));
+    assert_eq!(out.entries.len(), 20);
+    let bad: Vec<_> = out.held.iter().filter(|h| h.key.is_none()).collect();
+    assert_eq!(bad.len(), 2);
+    assert!(bad.iter().all(|h| names(&h.reasons) == [Reason::BadUrl]));
+    assert_eq!(out.sources["peerpush"].held, 2);
+}
+
+#[test]
+fn the_same_input_gives_the_same_outcome_in_any_order() {
+    let mut previous = fillers("homebrew", 30, 0).0;
+    previous.extend(fillers("flathub", 30, 0).0);
+    let mut candidates = many("peerpush", 40, false);
+    candidates.extend(many("hackernews", 40, true));
+    candidates.push(record("o/r"));
+    let mut also = listing("hackernews", "https://github.com/o/r");
+    also.url = None;
+    also.repo_url = Some("https://github.com/o/r".into());
+    candidates.push(also);
+    let forward = go(run(candidates.clone(), previous.clone()));
+    candidates.reverse();
+    previous.reverse();
+    let backward = go(run(candidates, previous));
+    assert_eq!(forward, backward);
+    let ids: Vec<&str> = forward.entries.iter().map(|e| e.id.as_str()).collect();
+    let mut sorted = ids.clone();
+    sorted.sort_unstable();
+    assert_eq!(ids, sorted);
+}
+
+#[test]
+fn counts_are_kept_per_source() {
+    let mut bait = listing("hackernews", "https://bait.example");
+    bait.name = "Free keygen".into();
+    let candidates = vec![
+        listing("homebrew", "https://ok.example"),
+        listing("peerpush", "https://ok.example"),
+        bait,
+        lookup("o/r"),
+    ];
+    let out = go(run(candidates, vec![]));
+    assert_eq!(out.sources.len(), policy().sources.len());
+    assert_eq!(
+        out.sources["homebrew"],
+        similaire_core::SourceCount {
+            listings: 1,
+            published: 1,
+            held: 0
+        }
+    );
+    assert_eq!(
+        out.sources["peerpush"],
+        similaire_core::SourceCount {
+            listings: 1,
+            published: 1,
+            held: 0
+        }
+    );
+    assert_eq!(
+        out.sources["hackernews"],
+        similaire_core::SourceCount {
+            listings: 1,
+            published: 0,
+            held: 1
+        }
+    );
+    assert_eq!(out.sources["github"].listings, 0, "a lookup is no listing");
+    assert_eq!(out.reasons, BTreeMap::from([(Reason::LureText, 1)]));
+}

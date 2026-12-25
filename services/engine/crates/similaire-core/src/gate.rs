@@ -35,7 +35,7 @@ const MAX_SCHEMA_SECOND: i64 = 253_402_300_799;
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
     BadUrl,
-    /// Not decided here: the caller knows which apps were taken down earlier.
+    /// An address that an earlier run took down covers the key. Only `allow.txt` lifts it.
     Delisted,
     Denied,
     EmptyName,
@@ -77,6 +77,9 @@ pub struct Judged {
     /// `Some` when `reasons` is empty, except for a group made only of lookups, which never gets an entry.
     pub entry: Option<Entry>,
     pub reasons: BTreeSet<Reason>,
+    /// Hosts that no longer resolve and that this app's main links or its speakers' homepages point at. The caller
+    /// remembers them, because anyone could register such a name.
+    pub gone_hosts: BTreeSet<String>,
 }
 
 /// The first 32 hex characters of the SHA-256 of the key: 64 bits could be collided on purpose.
@@ -156,6 +159,8 @@ struct Listing<'a> {
     /// The `url` of a listing that also has a `repo_url`, unless it is refused or on a host that no longer resolves
     /// (anyone could register that name). A bad one is only ignored.
     homepage: Option<Link>,
+    /// The host of a `url` that was ignored because it no longer resolves.
+    dead_home: Option<String>,
 }
 
 impl<'a> Listing<'a> {
@@ -168,11 +173,21 @@ impl<'a> Listing<'a> {
             return None;
         }
         let repo = read(&c.repo_url);
-        let (main, homepage) = if c.repo_url.is_some() {
-            let homepage = read(&c.url).filter(|h| !threats.is_gone_host(&h.host));
-            (repo.clone()?, homepage)
+        let (main, homepage, dead_home) = if c.repo_url.is_some() {
+            let home = read(&c.url);
+            let dead_home = home
+                .as_ref()
+                .filter(|h| threats.is_gone_host(&h.host))
+                .map(|h| h.host.clone());
+            // A name that once lapsed or was taken down can be registered by anyone, so it stays unused until a
+            // maintainer clears that very address.
+            let homepage = home.filter(|h| {
+                !threats.is_gone_host(&h.host)
+                    && (!threats.is_delisted(&h.key) || policy.allows(&h.key))
+            });
+            (repo.clone()?, homepage, dead_home)
         } else {
-            (read(&c.url)?, None)
+            (read(&c.url)?, None, None)
         };
         Some(Listing {
             c,
@@ -181,6 +196,7 @@ impl<'a> Listing<'a> {
             main,
             repo,
             homepage,
+            dead_home,
         })
     }
 
@@ -298,6 +314,16 @@ fn is_too_new(
         .is_none_or(|first| is_younger_than(first, now, days))
 }
 
+/// The dead hosts that the main links and the speakers' homepages point at.
+fn dead_hosts(listings: &[Listing], speakers: &[&Listing], threats: &Threats) -> BTreeSet<String> {
+    let main = listings
+        .iter()
+        .filter(|l| threats.is_gone_host(&l.main.host))
+        .map(|l| l.main.host.clone());
+    let homes = speakers.iter().filter_map(|l| l.dead_home.clone());
+    main.chain(homes).collect()
+}
+
 /// The listings that speak for the app: those from a `reviewed` source and, for a `github.com/` key, the repo's own
 /// record. Their order is the order of trust.
 fn speakers_of<'l, 'a>(
@@ -358,6 +384,9 @@ fn key_reasons(
     }
     if policy.denies(key) {
         reasons.insert(Reason::Denied);
+    }
+    if threats.is_delisted(key) {
+        reasons.insert(Reason::Delisted);
     }
     if key.starts_with("github.com/") && !listings.iter().any(|l| l.c.source == GITHUB_SOURCE) {
         reasons.insert(Reason::UnverifiedRepo);
@@ -449,6 +478,7 @@ pub fn judge(
             key: None,
             entry: None,
             reasons: BTreeSet::from([Reason::BadUrl]),
+            gone_hosts: BTreeSet::new(),
         };
     };
     let speakers = speakers_of(&listings, &key, policy);
@@ -470,6 +500,7 @@ pub fn judge(
         key: Some(key),
         entry,
         reasons,
+        gone_hosts: dead_hosts(&listings, &speakers, threats),
     }
 }
 

@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashSet};
 use url::{Host, Url, form_urlencoded};
 
 use crate::link::{Link, normalize_path};
-use crate::policy::{Policy, list_lines};
+use crate::policy::{Policy, Takedowns, list_lines};
 
 const GITHUB: &str = "github.com";
 const GITHUB_RAW: &str = "raw.githubusercontent.com";
@@ -37,6 +37,25 @@ pub(crate) fn host_name(raw: &str) -> Option<String> {
     name.contains('.').then(|| name.to_owned())
 }
 
+/// Whether a downloaded domain list has at least one name that can be used. An error page or an empty body has none, and
+/// reading it as a list would treat every app as clean.
+pub fn has_usable_domain(list: &str) -> bool {
+    list_lines(list).any(|line| host_name(&line).is_some())
+}
+
+/// Whether a downloaded address list has at least one address that can be used.
+pub fn has_usable_address(list: &str) -> bool {
+    list_lines(list).any(|line| {
+        Url::parse(&line)
+            .ok()
+            .and_then(|url| match url.host() {
+                Some(Host::Domain(domain)) => host_name(domain),
+                _ => None,
+            })
+            .is_some()
+    })
+}
+
 /// A listed address: where it sits on its host.
 type Address = (String, String, String);
 
@@ -50,6 +69,8 @@ pub struct Threats {
     shared_hosts: HashSet<String>,
     gone_keys: HashSet<String>,
     gone_hosts: HashSet<String>,
+    /// Apps that were taken down earlier, and what is below them.
+    delisted: Takedowns,
 }
 
 /// `raw.githubusercontent.com/o/r/…` is the same place as `github.com/o/r/…`.
@@ -101,6 +122,7 @@ impl Threats {
             gone_hosts: list_lines(gone_hosts)
                 .filter_map(|h| host_name(&h))
                 .collect(),
+            delisted: policy.takedowns(),
         };
         for line in urls.lines() {
             threats.add_address(line.trim());
@@ -214,11 +236,22 @@ impl Threats {
             })
     }
 
-    /// The key is in `gone_keys`, or the host of the key is in `gone_hosts`.
+    /// Remembers an address that was taken down. It covers itself and everything below it.
+    pub fn add_delisted(&mut self, address: &str) {
+        self.delisted.insert(address);
+    }
+
+    /// An address taken down earlier covers this key.
+    pub fn is_delisted(&self, key: &str) -> bool {
+        self.delisted.covers(key)
+    }
+
+    /// The key is in `gone_keys`, or the host of the key is in `gone_hosts`. A `#part` is not part of the repo's name.
     pub fn is_gone(&self, key: &str) -> bool {
         let key = key.to_lowercase();
-        let host = key.split_once('/').map_or(key.as_str(), |(host, _)| host);
-        self.gone_keys.contains(&key) || self.gone_hosts.contains(host)
+        let key = key.split_once('#').map_or(key.as_str(), |(base, _)| base);
+        let host = key.split_once('/').map_or(key, |(host, _)| host);
+        self.gone_keys.contains(key) || self.gone_hosts.contains(host)
     }
 
     /// The host no longer resolves, so anyone could register it.
@@ -445,6 +478,26 @@ mod tests {
         let t = Threats::new("", "", "", "www.Dead.example", &policy(""));
         assert!(t.is_gone_host("dead.example"));
         assert!(!t.is_gone_host("alive.example"));
+    }
+
+    #[test]
+    fn a_list_needs_one_usable_line() {
+        assert!(has_usable_domain("# c\n\nEvil.example\n"));
+        assert!(has_usable_address("# c\nhttp://evil.example:8080/x\n"));
+        let page = "<!DOCTYPE html>\n<html><head><title>502 Bad Gateway</title></head>\n<body>nginx</body></html>\n";
+        for list in [
+            "",
+            "\n\n",
+            "# only a comment\n",
+            "nodot\n",
+            page,
+            "Not Found\n",
+        ] {
+            assert!(!has_usable_domain(list), "{list:?}");
+            assert!(!has_usable_address(list), "{list:?}");
+        }
+        assert!(!has_usable_address("evil.example\n"));
+        assert!(!has_usable_address("https://1.2.3.4/x\n"));
     }
 
     #[test]
