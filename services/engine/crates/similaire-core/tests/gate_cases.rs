@@ -1528,7 +1528,6 @@ fn category_keywords_count_next_to_punctuation_too() {
 #[test]
 fn a_deny_line_copied_from_a_key_with_capitals_takes_the_app_down() {
     for url in [
-        "https://huggingface.co/spaces/Evil/Drainer",
         "https://marketplace.visualstudio.com/items?itemName=Evil.ext",
         "https://play.google.com/store/apps/details?id=com.Evil.app",
         "https://evil.example/App",
@@ -1620,14 +1619,11 @@ fn allow_is_compared_with_the_exact_key() {
         let e = env_with(allow, "", "", "", "", "");
         reasons(&e, &[young(url)], &Known::default())
     };
-    let url = "https://huggingface.co/spaces/Some/App";
-    assert_eq!(held("huggingface.co/spaces/Some/App", url), set(&[]));
-    assert_eq!(
-        held("huggingface.co/spaces/some/app", url),
-        set(&[Reason::TooNew])
-    );
-    assert_eq!(held("huggingface.co/spaces", url), set(&[Reason::TooNew]));
-    assert_eq!(held("huggingface.co", url), set(&[Reason::TooNew]));
+    let url = "https://good.example/Some/App";
+    assert_eq!(held("good.example/Some/App", url), set(&[]));
+    assert_eq!(held("good.example/some/app", url), set(&[Reason::TooNew]));
+    assert_eq!(held("good.example/Some", url), set(&[Reason::TooNew]));
+    assert_eq!(held("good.example", url), set(&[Reason::TooNew]));
 }
 
 #[test]
@@ -1665,7 +1661,8 @@ fn a_line_that_cannot_be_a_key_is_a_policy_error_naming_the_file_and_line() {
         "good.example/app#p-2",
         "marketplace.visualstudio.com/items?itemName=a.b",
         "play.google.com/store/apps/details?id=com.evil.app",
-        "huggingface.co/spaces/Evil/Drainer",
+        "huggingface.co/spaces/evil/drainer",
+        "gitlab.com/group/sub/kit",
     ] {
         assert!(policy_with(line, line).is_ok(), "{line}");
     }
@@ -1693,6 +1690,16 @@ fn a_line_that_would_never_match_is_refused_with_the_key_that_would() {
         ("evil.example/app?ref=hn", "evil.example/app"),
         ("evil.example//app", "evil.example/app"),
         ("evil.example/a%2Db", "evil.example/a-b"),
+        ("gitlab.com/evil/kit/-/tree/main", "gitlab.com/evil/kit"),
+        (
+            "codeberg.org/evil/kit/src/branch/main",
+            "codeberg.org/evil/kit",
+        ),
+        ("sourceforge.net/p/kit/code", "sourceforge.net/projects/kit"),
+        (
+            "huggingface.co/spaces/evil/drainer/tree/main",
+            "huggingface.co/spaces/evil/drainer",
+        ),
         ("good.example#p", "good.example/#p"),
     ] {
         for (allow, deny, file) in [(line, "", "allow.txt"), ("", line, "deny.txt")] {
@@ -1780,6 +1787,40 @@ fn allow_never_clears_gone_not_even_for_a_host() {
 }
 
 // --- listed addresses --------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_listed_file_holds_every_page_of_its_project_on_other_code_hosts() {
+    let urls = "https://gitlab.com/evil/kit/-/raw/main/setup.sh\n\
+        https://codeberg.org/evil/tool/raw/branch/main/x.sh\n\
+        https://huggingface.co/spaces/evil/drainer/resolve/main/app.py\n\
+        https://sourceforge.net/projects/evilkit/files/setup/download";
+    let e = env_with("", "", "", urls, "", "");
+    let held = |url: &str| {
+        reasons(&e, &[listing("hackernews", url)], &Known::default())
+            == set(&[Reason::ThreatListed])
+    };
+    for url in [
+        "https://gitlab.com/evil/kit",
+        "https://gitlab.com/evil/kit/-/tree/main",
+        "https://gitlab.com/Evil/Kit.git",
+        "https://codeberg.org/evil/tool",
+        "https://codeberg.org/evil/tool/src/branch/main",
+        "https://huggingface.co/spaces/evil/drainer",
+        "https://huggingface.co/spaces/evil/drainer/tree/main",
+        "https://sourceforge.net/projects/evilkit",
+        "https://sourceforge.net/p/evilkit/code",
+    ] {
+        assert!(held(url), "{url}");
+    }
+    for url in [
+        "https://gitlab.com/evil/other/-/tree/main",
+        "https://codeberg.org/evil/other",
+        "https://huggingface.co/spaces/evil/other",
+        "https://sourceforge.net/p/other/code",
+    ] {
+        assert!(!held(url), "{url}");
+    }
+}
 
 #[test]
 fn a_listed_address_is_found_whatever_the_capitals_escapes_and_slashes() {

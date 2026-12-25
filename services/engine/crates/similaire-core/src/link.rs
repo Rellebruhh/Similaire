@@ -122,6 +122,67 @@ fn github_key(path: &str) -> String {
     key
 }
 
+const GITLAB_HOSTS: [&str; 5] = [
+    "gitlab.com",
+    "gitlab.gnome.org",
+    "gitlab.freedesktop.org",
+    "invent.kde.org",
+    "framagit.org",
+];
+
+fn without_dot_git(segment: &str) -> &str {
+    segment.strip_suffix(".git").unwrap_or(segment)
+}
+
+/// Lower-cased segments joined into a path, with `.git` taken off the last one when it is the project's own name.
+fn project_of(segments: &[&str], strip_git_at: usize) -> String {
+    let mut path = String::new();
+    for (i, segment) in segments.iter().enumerate() {
+        path.push('/');
+        let segment = segment.to_lowercase();
+        path.push_str(if i + 1 == strip_git_at {
+            without_dot_git(&segment)
+        } else {
+            &segment
+        });
+    }
+    path
+}
+
+/// The path a key is made from on code hosts where one project has many pages, so that no page of a project escapes a
+/// listed file in the same project. `None` for every other host: they keep the whole path.
+fn project_path(host: &str, path: &str) -> Option<String> {
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let first = segments.first().map(|s| s.to_lowercase());
+    if GITLAB_HOSTS.contains(&host) {
+        // Groups nest, so the project ends where gitlab's own pages begin.
+        let end = segments
+            .iter()
+            .position(|s| *s == "-")
+            .unwrap_or(segments.len());
+        let project = segments.get(..end).unwrap_or_default();
+        let strip = if project.len() >= 2 { project.len() } else { 0 };
+        return Some(project_of(project, strip));
+    }
+    match host {
+        "codeberg.org" | "bitbucket.org" => {
+            let project = segments.get(..2).unwrap_or(&segments);
+            let strip = if project.len() == 2 { 2 } else { 0 };
+            Some(project_of(project, strip))
+        }
+        "huggingface.co" if first.as_deref() == Some("spaces") => {
+            Some(project_of(segments.get(..3).unwrap_or(&segments), 0))
+        }
+        "sourceforge.net" if matches!(first.as_deref(), Some("projects" | "p")) => {
+            Some(match segments.get(1) {
+                Some(name) => project_of(&["projects", name], 0),
+                None => project_of(&segments, 0),
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Checks a link from a stranger and gives its canonical form, or refuses it.
 ///
 /// `blocked` holds `host/path-prefix` entries, for example `bit.ly/`. The `key` and `href` of an accepted link
@@ -180,6 +241,8 @@ pub fn parse_link(raw: &str, blocked: &[String]) -> Result<Link, BadLink> {
     let trimmed = normal.trim_end_matches('/');
     let key = if host == "github.com" {
         github_key(trimmed)
+    } else if let Some(project) = project_path(host, trimmed) {
+        format!("{host}{project}{suffix}")
     } else if trimmed.is_empty() && !suffix.is_empty() {
         format!("{host}/{suffix}")
     } else {
@@ -482,6 +545,94 @@ mod tests {
         ] {
             assert_eq!(ok(raw).key, key, "{raw}");
         }
+    }
+
+    #[test]
+    fn one_project_has_one_key_on_other_code_hosts() {
+        for (raw, key) in [
+            (
+                "https://gitlab.com/evil/kit/-/tree/main",
+                "gitlab.com/evil/kit",
+            ),
+            ("https://gitlab.com/Evil/Kit/-/", "gitlab.com/evil/kit"),
+            ("https://gitlab.com/evil/kit/-", "gitlab.com/evil/kit"),
+            ("https://gitlab.com/evil/kit.git", "gitlab.com/evil/kit"),
+            ("https://gitlab.com/evil/kit.GIT/", "gitlab.com/evil/kit"),
+            // Groups nest, so only what is behind the dash is cut.
+            (
+                "https://gitlab.com/a/b/c/kit/-/blob/x",
+                "gitlab.com/a/b/c/kit",
+            ),
+            ("https://gitlab.com/a/b/c/kit", "gitlab.com/a/b/c/kit"),
+            ("https://gitlab.com/evil", "gitlab.com/evil"),
+            ("https://gitlab.com/Evil", "gitlab.com/evil"),
+            (
+                "https://gitlab.gnome.org/GNOME/gimp/-/issues",
+                "gitlab.gnome.org/gnome/gimp",
+            ),
+            (
+                "https://gitlab.freedesktop.org/a/b/-/x",
+                "gitlab.freedesktop.org/a/b",
+            ),
+            ("https://invent.kde.org/a/b/-/x", "invent.kde.org/a/b"),
+            ("https://framagit.org/a/b/-/x", "framagit.org/a/b"),
+            (
+                "https://codeberg.org/evil/kit/src/branch/main",
+                "codeberg.org/evil/kit",
+            ),
+            ("https://codeberg.org/Evil/Kit.git", "codeberg.org/evil/kit"),
+            ("https://codeberg.org/Evil", "codeberg.org/evil"),
+            (
+                "https://bitbucket.org/evil/kit/src/main/x",
+                "bitbucket.org/evil/kit",
+            ),
+            (
+                "https://www.bitbucket.org/Evil/Kit/",
+                "bitbucket.org/evil/kit",
+            ),
+            (
+                "https://huggingface.co/spaces/Evil/Drainer/tree/main",
+                "huggingface.co/spaces/evil/drainer",
+            ),
+            (
+                "https://huggingface.co/spaces/Evil",
+                "huggingface.co/spaces/evil",
+            ),
+            (
+                "https://huggingface.co/Evil/Model/tree/main",
+                "huggingface.co/Evil/Model/tree/main",
+            ),
+            (
+                "https://sourceforge.net/projects/Kit/files/x/download",
+                "sourceforge.net/projects/kit",
+            ),
+            (
+                "https://sourceforge.net/p/kit/code/ci/main",
+                "sourceforge.net/projects/kit",
+            ),
+            (
+                "https://sourceforge.net/projects",
+                "sourceforge.net/projects",
+            ),
+            ("https://sourceforge.net/p", "sourceforge.net/p"),
+            // Hosts that are not on the list keep everything.
+            ("https://good.example/a/b/c", "good.example/a/b/c"),
+            ("https://gitlab.example/a/b/-/c", "gitlab.example/a/b/-/c"),
+        ] {
+            assert_eq!(ok(raw).key, key, "{raw}");
+        }
+    }
+
+    #[test]
+    fn the_href_of_a_project_link_stays_as_written() {
+        assert_eq!(
+            ok("https://gitlab.com/Evil/Kit/-/tree/main").href,
+            "https://gitlab.com/Evil/Kit/-/tree/main"
+        );
+        assert_eq!(
+            ok("https://sourceforge.net/p/kit/code").href,
+            "https://sourceforge.net/p/kit/code"
+        );
     }
 
     #[test]
