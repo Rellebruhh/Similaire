@@ -7,6 +7,8 @@ allow-unwrap-in-tests = true
 disallowed-methods = [
   { path = "std::time::Instant::now", reason = "pass the time in" },
   { path = "std::time::SystemTime::now", reason = "pass the time in" },
+  { path = "jiff::Timestamp::now", reason = "pass the time in" },
+  { path = "jiff::Zoned::now", reason = "pass the time in", allow-invalid = true },
 ]
 disallowed-types = [
   { path = "std::net::TcpListener", reason = "the engine has no network access" },

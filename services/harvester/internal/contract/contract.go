@@ -66,5 +66,5 @@ func (c *Checker) Catalog(r io.Reader) (int, error) {
 // ID derives the public id of an entry from its key.
 func ID(key string) string {
 	sum := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(sum[:8])
+	return hex.EncodeToString(sum[:16])
 }

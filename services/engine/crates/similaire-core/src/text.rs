@@ -85,7 +85,8 @@ pub fn matchable(raw: &str) -> String {
     clean_line(raw, usize::MAX)
         .nfkc()
         .flat_map(char::to_lowercase)
-        .filter(|&c| c != VS16)
+        // NFKC can turn a full-width or small bracket into `<` or `>`, which clean_line has just removed.
+        .filter(|&c| c != VS16 && c != '<' && c != '>')
         .map(|c| if is_separator(c) { ' ' } else { c })
         .collect::<String>()
         .split(' ')
@@ -142,6 +143,16 @@ mod tests {
         assert_eq!(clean_line("a \u{fe0f}b", 80), "a b");
         assert_eq!(clean_line("a\u{200b}\u{fe0f}b", 80), "a\u{fe0f}b");
         assert_eq!(clean_line("a\u{fe0f}\u{fe0f}", 80), "a\u{fe0f}");
+    }
+
+    #[test]
+    fn matchable_never_brings_angle_brackets_back() {
+        // NFKC turns these four into `<` or `>`, which clean_line has just removed. A second pass must change nothing.
+        for c in ['\u{fe64}', '\u{fe65}', '\u{ff1c}', '\u{ff1e}'] {
+            let once = matchable(&format!("a{c}b"));
+            assert_eq!(once, "ab", "{c:?}");
+            assert_eq!(matchable(&once), once);
+        }
     }
 
     #[test]

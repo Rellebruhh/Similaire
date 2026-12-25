@@ -10,9 +10,9 @@
   ],
   "properties": {
     "id": {
-      "description": "First 16 hex characters of SHA-256(key). Stable between snapshots and safe in URLs and file names.",
+      "description": "First 32 hex characters of SHA-256(key). Stable between snapshots and safe in URLs and file names.",
       "type": "string",
-      "pattern": "^[0-9a-f]{16}$"
+      "pattern": "^[0-9a-f]{32}$"
     },
     "key": {
       "description": "What makes two records the same app, for example github.com/owner/repo or example.com.",

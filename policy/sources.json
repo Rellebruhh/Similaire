@@ -48,6 +48,7 @@
   {
     "name": "wikidata",
     "reviewed": false,
+    "edited_by_many": true,
     "complete": true,
     "every_days": 7,
     "urls": ["https://query.wikidata.org/sparql"],

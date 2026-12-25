@@ -101,7 +101,7 @@ fn is_download(decoded_path: &str) -> bool {
 }
 
 /// The characters `schema/app.schema.json` allows after the host in `key` and `url`.
-fn schema_path_char(c: char) -> bool {
+pub(crate) fn schema_path_char(c: char) -> bool {
     matches!(c, '!' | '#'..=';' | '=' | '?'..='[' | ']'..='~')
 }
 

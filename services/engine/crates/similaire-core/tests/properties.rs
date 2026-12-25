@@ -69,7 +69,8 @@ proptest! {
         let raw: String = points.into_iter().filter_map(char::from_u32).collect();
         check_line(&raw, max, &refused())?;
         let line = matchable(&raw);
-        // matchable is never published, and NFKC may turn a full-width bracket into a real one.
+        // NFKC may turn a full-width bracket into a real one, and matchable must not leave one behind.
+        prop_assert!(!line.contains(['<', '>']));
         let has_vs16 = line.contains('\u{fe0f}');
         prop_assert!(!has_vs16);
         prop_assert!(!line.contains("  "));
