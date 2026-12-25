@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/similaire-core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-only"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# The engine reads text written by strangers. A panic on odd input would stop the whole run, so the usual causes are errors.
+[workspace.lints.clippy]
+expect_used = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+string_slice = "deny"
+unwrap_used = "deny"
+
+[profile.release]
+overflow-checks = true
+strip = "symbols"

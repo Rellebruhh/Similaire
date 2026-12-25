@@ -1,0 +1,14 @@
+[package]
+name = "similaire-core"
+description = "Pure rules for the Similaire catalog: text cleaning, link checks, safety rules and merging."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json = "1.0"

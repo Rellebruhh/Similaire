@@ -1,0 +1,2 @@
+# Same line endings on every machine: checksums and fixtures depend on it.
+* text=auto eol=lf
