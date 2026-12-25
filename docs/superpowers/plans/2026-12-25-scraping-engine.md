@@ -135,7 +135,7 @@ fn one_app_has_one_key() {
 
 `bad_links_in_the_fixture_are_refused`: for every case in `fixtures/gate-cases.json` whose `expect` is `["bad_url"]`, `parse_link` on the first candidate's `url` with `policy/blocked_links.txt` returns `Err`.
 
-`tests/properties.rs`, for any string. `contract()` is the `$defs.line.pattern` from `schema/app.schema.json` as a `Regex`, so the cleaner and the contract can't drift apart:
+`tests/properties.rs`, for any string. `refused()` is `$defs.line.not.pattern` from `schema/app.schema.json` as a `Regex`, so the cleaner and the contract can't drift apart:
 
 ```rust
 proptest! {
@@ -143,7 +143,7 @@ proptest! {
     fn cleaned_text_always_fits_the_contract(raw in any::<String>(), max in 1usize..200) {
         let out = clean_line(&raw, max);
         prop_assert!(out.chars().count() <= max);
-        prop_assert!(contract().is_match(&out));
+        prop_assert!(!refused().is_match(&out));
         prop_assert_eq!(clean_line(&out, max), out);
     }
 

@@ -78,7 +78,7 @@
     "line": {
       "description": "One line of text people can see: no angle brackets, no control or invisible characters, and no spaces other than the ordinary one. TestSchemaRefusesExactlyTheInvisibleCharacters checks the pattern against all of Unicode.",
       "type": "string",
-      "pattern": "^[^\u0000-\u001f<>\u007f-\u00a0\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u115f\u1160\u1680\u17b4\u17b5\u180b-\u180f\u2000-\u200f\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ue000-\uf8ff\ufe00-\ufe0e\ufeff\uffa0\ufff0-\ufffb\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc00-\udb43\udfff\udb80\udc00-\udbff\udfff]*$"
+      "not": { "pattern": "[\u0000-\u001f<>\u007f-\u00a0\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u115f\u1160\u1680\u17b4\u17b5\u180b-\u180f\u2000-\u200f\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ue000-\uf8ff\ufe00-\ufe0e\ufeff\uffa0\ufff0-\ufffb\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc00-\udb43\udfff\udb80\udc00-\udbff\udfff]" }
     },
     "https": { "type": "string", "maxLength": 2048, "pattern": "^https://[!#-;=?-\\[\\]-~]+$" },
     "utc": { "type": "string", "format": "date-time", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$" }

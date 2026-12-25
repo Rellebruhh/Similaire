@@ -119,12 +119,12 @@ func TestSchemaRefusesExactlyTheInvisibleCharacters(t *testing.T) {
 		t.Fatal(err)
 	}
 	var schema struct {
-		Defs map[string]struct{ Pattern string } `json:"$defs"`
+		Defs map[string]struct{ Not struct{ Pattern string } } `json:"$defs"`
 	}
 	if err := json.Unmarshal(raw, &schema); err != nil {
 		t.Fatal(err)
 	}
-	line := regexp.MustCompile(schema.Defs["line"].Pattern)
+	refused := regexp.MustCompile(schema.Defs["line"].Not.Pattern)
 	visible := []*unicode.RangeTable{unicode.L, unicode.M, unicode.N, unicode.P, unicode.S}
 	ignorable := []*unicode.RangeTable{unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector}
 	wrong := 0
@@ -135,7 +135,7 @@ func TestSchemaRefusesExactlyTheInvisibleCharacters(t *testing.T) {
 		}
 		want := r == ' ' || r == '\ufe0f' || // emoji need U+FE0F
 			unicode.In(r, visible...) && !unicode.In(r, ignorable...) && !strings.ContainsRune("<>\u2800", r)
-		if line.MatchString(string(r)) != want {
+		if refused.MatchString(string(r)) == want {
 			if wrong++; wrong <= 10 {
 				t.Errorf("%U: accepted is %v, want %v", r, !want, want)
 			}
