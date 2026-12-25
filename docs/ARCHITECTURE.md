@@ -106,8 +106,11 @@ We read one page a second per site, credit the site and link back to it. If an o
 | An old, trusted page or a Wikidata entry changed to point somewhere bad | A new address is a new app to us, so it waits 30 days like any other |
 | Malware uploaded as a comment on an innocent repo | [Known trick](https://www.bleepingcomputer.com/news/security/github-comments-abused-to-push-malware-via-microsoft-repo-urls/). Attachment links don't count against the repo |
 | A threat list is down or comes back empty | Each list has a minimum size. The run stops and yesterday's catalog stays up |
-| A source is down or changes its format | It is skipped for the day and named in the report. Its apps stay listed and are still checked |
-| Spam floods in, or part of the catalog vanishes | A run where one source adds more than 3,000 apps, or more than 20% disappear, stops for a human |
+| A store takes an app down, for example because it was malware | It leaves our catalog on the next run |
+| One bad file is reported on a store | Only that app is held, not everything else on the store |
+| A source is down, or sends half an answer | It is ignored for the day and named in the report. Its apps stay listed and are still checked |
+| Spam floods one source | More than 3,000 new apps at once are ignored until a person allows them. The other sources, and takedowns, carry on |
+| Part of the catalog vanishes | If more than 20% would disappear, the run stops and yesterday's catalog stays up |
 | Someone alters the catalog | Checksums plus a GitHub signature, checked by every reader |
 | A malicious pull request or package | Pinned actions, vulnerability checks, read-only tokens. The job that can publish never handles raw listings |
 | A flood of traffic at the website | Static files on Cloudflare Pages, where [static requests are free and unlimited](https://developers.cloudflare.com/pages/functions/pricing/). GitHub Pages has a [100 GB monthly limit](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits) and can't set security headers |

@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Everything is free and needs no payment card. In Actions use `ubuntu-latest` only, because larger runners are billed even on public repos.
-- The engine never opens, downloads, clones or runs a listed app or its website. It only calls hosts named in `policy/sources.json` and `policy/feeds.json`, over HTTPS, and follows no redirect to another host.
+- The engine never opens, downloads, clones or runs a listed app or its website. It only calls hosts named in `policy/sources.json` and `policy/feeds.json`, over HTTPS, and follows a redirect only to the same host.
 - Read a site's pages only while its robots.txt allows it and its terms don't forbid it, at one request a second.
 - Rust makes every trust decision and has no network code or clock (`clippy.toml` and `deny.toml` enforce this). Go never drops an app for safety reasons.
 - Thresholds, phrases and lists come from `policy/`, never from constants in code. Published files must match `schema/`.
@@ -28,7 +28,7 @@
 
 ## Review Focus
 
-1. A source is down or changes its format. With 19 of them this will happen most weeks. The rest of the catalog must still update, and that source's apps must not vanish. (Task 9)
+1. A source is down or changes its format. With 19 of them this will happen most weeks. The rest of the catalog must still update, and that source's apps must not vanish. (Tasks 3 and 9)
 2. A threat list answers "200 OK" with an empty or broken body. The run must stop, not treat every app as clean. (Task 9)
 3. GitHub fails halfway through a lookup. Missing answers must not be read as deleted apps. (Task 5)
 4. A repo is renamed and a stranger registers the old name. The old listing must not lead people to the stranger. (Task 5)
@@ -43,13 +43,15 @@ Tasks 1 to 3 (Rust) and 4 to 8 (Go) can run side by side. Tasks 6, 7 and 8 only 
 | File | Written by | Content |
 |---|---|---|
 | `work/candidates.ndjson` | `collect` | One `Candidate` per line |
+| `work/answered.json` | `collect` | Names of the sources that were read in full today |
 | `work/skipped.json` | `collect` | `[{"source","reason"}]` for sources that failed today |
+| `work/gone_pages.txt` | `collect` | Launch-site pages taken down since the last reading |
 | `work/threats/domains.txt` | `collect` | Hosts from the domain lists, plus hosts the DNS filter blocks |
 | `work/threats/urls.txt` | `collect` | Full addresses from URLhaus |
 | `work/gone_keys.txt`, `work/gone_hosts.txt` | `collect` | Repos that no longer exist under that name, hosts that no longer resolve |
 | `work/feeds.json` | `collect` | `[{"name","entries","fetched_at"}]` for the manifest |
 | `work/previous/` | workflow | `catalog.ndjson` and `delisted.ndjson` from the last release |
-| `work/state/first_seen.ndjson` | gate | `{"key","first_seen"}` for every app still waiting out the 30 days |
+| `work/state/waiting.ndjson` | gate | `{"key","first_seen","last_seen"}` for every app still waiting out the 30 days |
 | `work/state/pages/SOURCE.ndjson` | `collect` | What each launch-site page said when it was last read |
 | `dist/` | gate, then `snapshot` | The files to publish, plus `report.json`, which stays private to maintainers |
 
@@ -267,8 +269,8 @@ fn ids_match_the_sample_catalog() {
 `misspelled_policy_fields_are_errors`: `Policy::parse` fails when `limits.json` has an unknown field or lacks `cooling_off_days`.
 
 - [ ] **Step 2: Run** `cargo test --test gate_cases` Expected: does not compile, `judge` not found.
-- [ ] **Step 3: Implement the four files.** If a case fails, fix the code, not the fixture. All 72 cases were checked against these rules on 2026-12-25.
-- [ ] **Step 4: Run** `cargo test && cargo clippy --all-targets -- -D warnings && cargo deny check` Expected: all pass, 72 cases covered.
+- [ ] **Step 3: Implement the four files.** If a case fails, fix the code, not the fixture. All 74 cases were checked against these rules on 2026-12-25.
+- [ ] **Step 4: Run** `cargo test && cargo clippy --all-targets -- -D warnings && cargo deny check` Expected: all pass, 74 cases covered.
 - [ ] **Step 5: Commit and open the pull request**
 
 ```bash
@@ -290,24 +292,29 @@ git add services/engine && git commit -m "feat(engine): judge apps against the s
 ```rust
 pub struct Delisted { pub key: String, pub reason: Reason, pub since: jiff::Timestamp }
 pub struct Held { pub key: Option<String>, pub source_url: String, pub reasons: BTreeSet<Reason> }
+pub struct Waiting { pub first_seen: jiff::Timestamp, pub last_seen: jiff::Timestamp }
 pub struct Run { pub candidates: Vec<Candidate>, pub previous: Vec<Entry>, pub delisted: Vec<Delisted>,
-    pub first_seen: BTreeMap<String, jiff::Timestamp>, pub big_change: bool }
+    pub waiting: BTreeMap<String, Waiting>, pub answered: BTreeSet<String>, pub gone_pages: BTreeSet<String>,
+    pub big_change: bool }
 pub struct Outcome { pub entries: Vec<Entry>, pub held: Vec<Held>, pub delisted: Vec<Delisted>,
-    pub first_seen: BTreeMap<String, jiff::Timestamp> }
-pub enum Stop { TooManyNew { source: String, new: usize, limit: usize }, TooManyRemoved { removed: usize, previous: usize },
-    NotRefreshed { key: String } }
+    pub waiting: BTreeMap<String, Waiting>, pub doubted: Vec<Doubt> }
+pub struct Doubt { pub source: String, pub missing: usize, pub new: usize } // an answer we didn't believe
+pub enum Stop { TooManyRemoved { removed: usize, previous: usize }, NotRefreshed { key: String } }
 pub fn build(run: Run, policy: &Policy, threats: &Threats, now: jiff::Timestamp) -> Result<Outcome, Stop>;
 ```
 
-- Command: `similaire-gate --policy DIR --work DIR --out DIR --now RFC3339 [--bootstrap | --big-change]`. It writes `catalog.ndjson` (sorted by id), `delisted.ndjson` (sorted by key) and `report.json` (counts per source and reason, every `Held`, and `skipped.json`) to `--out`, and updates `state/first_seen.ndjson` in `--work`. Exit code 0 is success, 2 is bad input, 3 is a `Stop`. On 2 and 3 it writes nothing and prints the reason and the counts per source.
-- `--big-change` skips the two size limits, for the day a source is added or removed. `--bootstrap` does the same and allows a missing last catalog.
+- Command: `similaire-gate --policy DIR --work DIR --out DIR --now RFC3339 [--bootstrap | --big-change]`. It writes `catalog.ndjson` (sorted by id), `delisted.ndjson` (sorted by key) and `report.json` (counts per source and reason, every `Held`, `skipped.json` and `doubted`) to `--out`, and updates `state/waiting.ndjson` in `--work`. Exit code 0 is success, 2 is bad input, 3 is a `Stop`. On 2 and 3 it writes nothing and prints the reason and the counts per source.
+- `--big-change` skips the three size limits below, for the day a source is added or removed. `--bootstrap` does the same and allows a missing last catalog.
 
 **Rules:**
 - Group candidates by key, then `judge` each group.
-- An app in the last catalog that no source returned today is judged again from its stored entry, keeping only the link, list and `denied` checks. If none of its sources is in `policy/sources.json` any more, it leaves the catalog.
+- **When a source drops an app, so do we.** A stored entry loses a source when that source is marked `complete`, is in `answered` and didn't name the app, when the source's page is in `gone_pages`, or when the source is no longer in `policy/sources.json`. An entry without any source left leaves the catalog. It isn't `delisted`, so it can come back by the normal rules.
+- **Unless the answer looks broken.** If a source would lose more than `max_source_loss_ratio` of its stored apps, keep them all and name the source in `doubted`.
+- An app that keeps a source but that nobody named today is judged again from its stored entry, with only the link, list and `denied` checks.
 - An app that leaves for `threat_listed`, `gone` or `denied` goes into `delisted` and is held as `delisted` from then on, until `allow.txt` clears it.
-- `first_seen` keeps exactly the keys that are held as `too_new` today, each with its earliest date.
-- An app counts as new on the day it first appears, whether it is published or starts waiting, and towards the most trusted source that lists it. Apps whose wait ends don't count, because thousands can finish waiting on the same day. More than `max_new_per_source` from one source is a `Stop`, and so is losing more than `max_removed_ratio` of the last catalog.
+- `waiting` holds every key held as `too_new`, with the first and last day it was seen. A key stays while its source is quiet, because Wikidata is read once a week and any source can fail, and is forgotten after `forget_waiting_after_days` without being seen.
+- **A flood stays in its source.** An app counts as new on the day it first appears, whether it is published or starts waiting, and towards the most trusted source that lists it. Apps whose wait ends don't count, because thousands can finish waiting on the same day. If one source has more than `max_new_per_source` new apps, ignore those and name the source in `doubted`. The rest of the run goes on: otherwise flooding one source would block every takedown.
+- Losing more than `max_removed_ratio` of the last catalog is a `Stop`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -316,16 +323,21 @@ pub fn build(run: Run, policy: &Policy, threats: &Threats, now: jiff::Timestamp)
 | `two_sources_become_one_entry` | GitHub and Hacker News candidates for one repo give 1 entry with 2 `sources` |
 | `a_claimed_homepage_never_merges` | A repo with homepage `https://notion.com` and the Notion cask give 2 entries, and Notion's `repo_url` is `None` |
 | `first_seen_survives_an_update` | `first_seen_at` keeps the stored date and `checked_at` becomes `now` |
-| `a_waiting_app_is_remembered` | An app without a date is held and lands in `first_seen`. Run again 30 days later with that map, it is published and gone from the map |
+| `a_waiting_app_is_remembered` | An app without a date is held and lands in `waiting`. Run again 30 days later with that map, it is published and gone from the map |
+| `a_waiting_app_survives_quiet_days` | Not named for 21 days it keeps its `first_seen`. After 22 it is forgotten |
 | `an_old_entry_is_checked_again` | A stored entry whose domain is now listed is gone from `entries` and in `delisted` as `threat_listed` |
-| `a_silent_source_keeps_its_apps` | A stored entry that no source returned today stays, with a new `checked_at` |
+| `a_silent_source_keeps_its_apps` | A stored entry whose source isn't in `answered` stays, with a new `checked_at` |
+| `a_store_takedown_is_followed` | A stored entry from `open-vsx` that the store no longer names is gone once `open-vsx` answered |
+| `a_page_taken_down_is_followed` | A stored entry whose only source page is in `gone_pages` is gone |
+| `one_source_left_is_enough` | An app on Flathub and PeerPush that Flathub drops stays, with one source |
+| `a_half_empty_answer_removes_nothing` | A source missing 11 of its 100 stored apps keeps all 100 and is in `doubted`. Missing 10, it loses 10 |
 | `a_removed_source_takes_its_apps` | A stored entry whose only source isn't in the policy is gone, and not in `delisted` |
 | `a_takedown_sticks` | A clean candidate with a `delisted` key is held as `delisted`, and published once `allow.txt` has the key |
 | `an_unchecked_repo_stops_the_run` | A stored `github.com/` key that is neither a candidate nor in `gone_keys` gives `Stop::NotRefreshed` |
-| `too_many_new_apps_stop_the_run` | 3,001 new apps from one source give `TooManyNew`, 3,000 pass, and 3,001 pass with `big_change`. 5,000 apps that were already in `first_seen` pass when their wait ends |
+| `a_flood_stays_in_its_source` | Of 3,001 new apps from one source none is published or waiting, the source is in `doubted`, and new apps from other sources are published. 3,000 pass, and so do 3,001 with `big_change`. 5,000 apps that were already in `waiting` pass when their wait ends |
 | `too_many_removed_apps_stop_the_run` | 21 of 100 removed gives `TooManyRemoved`, and 20 of 100 passes |
 
-In `tests/cli.rs`: `no_previous_catalog_is_an_error` (exit 2 without `--bootstrap`), `an_empty_threat_list_is_an_error` (exit 2), `a_stop_writes_nothing` (exit 3, no `catalog.ndjson`, `first_seen.ndjson` unchanged), `the_same_input_gives_the_same_bytes`.
+In `tests/cli.rs`: `no_previous_catalog_is_an_error` (exit 2 without `--bootstrap`), `an_empty_threat_list_is_an_error` (exit 2), `a_stop_writes_nothing` (exit 3, no `catalog.ndjson`, `waiting.ndjson` unchanged), `the_same_input_gives_the_same_bytes`.
 
 - [ ] **Step 2: Run** `cargo test` Expected: does not compile, `build` not found.
 - [ ] **Step 3: Implement `merge.rs`, then the command.** Only `main.rs` touches files. Read arguments with `std::env::args`. Plan for 200,000 candidates and 500,000 listed domains: look things up in sets, never by scanning.
@@ -358,9 +370,9 @@ var ErrTooLarge = errors.New("response is larger than allowed")
 type StatusError struct{ Host string; Code int }
 ```
 
-**Rules:** HTTPS only, and the same host check on every redirect. Refuse private, loopback and link-local addresses when connecting. 60-second timeout. Three tries for 429, 5xx and network errors, waiting for `Retry-After` when it is given, at most 60 seconds. Sends `User-Agent: similaire-harvester`. **Errors name the host only.** URLhaus puts its key in the path, and Go's own `url.Error` prints the full address.
+**Rules:** HTTPS only. Follow a redirect only to the same host, at most three times. Refuse private, loopback and link-local addresses when connecting. 60-second timeout. Three tries for 429, 5xx and network errors, waiting for `Retry-After` when it is given, at most 60 seconds. Sends `User-Agent: similaire-harvester`. **Errors name the host only.** URLhaus puts its key in the path, and Go's own `url.Error` prints the full address.
 
-- [ ] **Step 1: Write the failing tests** with `httptest.NewTLSServer`: `TestRefusesUnlistedHost`, `TestRefusesRedirectToUnlistedHost`, `TestRefusesPlainHTTP`, `TestRefusesPrivateAddress`, `TestStopsAtTheSizeLimit` (`ErrTooLarge`, not a cut-off body), `TestRetriesThreeTimesThenFails`, `TestDoesNotRetryNotFound`, and:
+- [ ] **Step 1: Write the failing tests** with `httptest.NewTLSServer`: `TestRefusesUnlistedHost`, `TestRefusesRedirectToAnotherHost`, `TestRefusesPlainHTTP`, `TestRefusesPrivateAddress`, `TestStopsAtTheSizeLimit` (`ErrTooLarge`, not a cut-off body), `TestRetriesThreeTimesThenFails`, `TestDoesNotRetryNotFound`, and:
 
 ```go
 func TestErrorsNeverShowTheAddress(t *testing.T) {
@@ -521,9 +533,9 @@ git add services/harvester && git commit -m "feat(harvester): read WordPress, Fi
 ```go
 type Page struct { URL string `json:"url"`; ReadAt time.Time `json:"read_at"`; Candidate *Candidate `json:"candidate"` }
 
-// Pages reads what is due today and returns everything known about the site. The error says why reading stopped early,
-// and the returned pages are valid either way.
-func Pages(ctx context.Context, c *safehttp.Client, s Source, l Limits, known []Page, now time.Time) ([]Page, error)
+// Pages reads what is due today. It returns everything known about the site, and the addresses of known pages that were
+// taken down. The error says why reading stopped early, and the results are valid either way.
+func Pages(ctx context.Context, c *safehttp.Client, s Source, l Limits, known []Page, now time.Time) (pages []Page, gone []string, err error)
 
 func allowed(robots []byte, path string) bool
 func appData(html []byte, pageURL string) *Candidate // nil when the page has none
@@ -531,7 +543,7 @@ func appData(html []byte, pageURL string) *Candidate // nil when the page has no
 
 **Rules:**
 - **Permission first.** Read robots.txt on every run, by the rules of RFC 9309 for `User-agent: *`: the longest matching rule wins, `Allow` wins a tie, and `*` and `$` work. `Content-Signal` with `search=no` or `ai-input=no` counts as a no. Without permission, or when robots.txt can't be read, request no page.
-- **What to read:** addresses in the sitemap, and in up to 50 child sitemaps on the same host, that match `page` and are allowed. Unread pages come first, newest `lastmod` first, then pages read more than `page_refresh_days` ago. At most `pages_per_site_per_run`, one every `page_interval_seconds`. Pages that left the sitemap or answer 404 or 410 are forgotten.
+- **What to read:** addresses in the sitemap, and in up to 50 child sitemaps on the same host, that match `page` and are allowed. Unread pages come first, newest `lastmod` first, then pages read more than `page_refresh_days` ago. At most `pages_per_site_per_run`, one every `page_interval_seconds`. Known pages that left the sitemap, or answer 404 or 410, go into `gone`. A sitemap without a single matching page is an error, not an empty site.
 - **What to take:** the first `application/ld+json` object, also inside a list or `@graph`, whose `@type` is `SoftwareApplication`, `WebApplication` or `MobileApplication`. `name`, `description`, and as topics `keywords` (split at commas) and `applicationCategory`.
 - **The app's link** is `url` if it is on another host, else the first `sameAs` on another host that isn't bsky.app, discord.com, discord.gg, facebook.com, github.com, instagram.com, linkedin.com, medium.com, producthunt.com, reddit.com, t.me, threads.net, tiktok.com, twitter.com, x.com or youtube.com. If only a github.com link is left, it is the `repo_url`.
 - **Its date** is `datePublished`, else the sitemap's `lastmod`. If the app's link differs from the last reading, the date is null, so the app waits again. Otherwise an old, trusted page could be pointed at something new.
@@ -548,6 +560,7 @@ func appData(html []byte, pageURL string) *Candidate // nil when the page has no
 | `TestDailyLimitAndPace` | 3,001 unread pages give 3,000 requests, one a second on a fake clock |
 | `TestChangedLinkLosesItsDate` | A page whose app link changed since the last reading gives a candidate without a date |
 | `TestFiveFailuresEndTheDay` | Five errors in a row stop the site and keep the known pages |
+| `TestTakenDownPagesAreReported` | A known page that answers 410, and one that left the sitemap, are in `gone`. With an empty sitemap `gone` is empty and there is an error |
 
 - [ ] **Step 2: Run** `go test ./internal/source` Expected: does not build.
 - [ ] **Step 3: Implement the four files.** Use `golang.org/x/net/html` to find the `script` elements, never a pattern.
@@ -575,7 +588,7 @@ git add services/harvester && git commit -m "feat(harvester): read launch sites 
 type List struct { /* one item of policy/feeds.json */ }
 type Status struct { Name string `json:"name"`; Entries int `json:"entries"`; FetchedAt time.Time `json:"fetched_at"` }
 func Fetch(ctx context.Context, c *safehttp.Client, lists []List, getenv func(string) string) (domains, urls []string, status []Status, err error)
-func Resolve(ctx context.Context, c *safehttp.Client, hosts []string) (blocked, gone []string, err error)
+func Resolve(ctx context.Context, c *safehttp.Client, resolver string, hosts []string) (blocked, gone []string, err error)
 ```
 
 - Command: `similaire-harvest collect -policy DIR -work DIR [-dry-run]`, using `GITHUB_TOKEN` and `URLHAUS_AUTH_KEY`. `-dry-run` is for laptops: it leaves out lists whose key isn't set and says so. The workflow never passes it.
@@ -584,10 +597,10 @@ func Resolve(ctx context.Context, c *safehttp.Client, hosts []string) (blocked, 
 
 **Rules for sources:**
 - The client's allowed hosts are exactly those in `policy/sources.json` and `policy/feeds.json`.
-- A source that returns an error goes into `skipped.json` with the reason, and the run goes on. `every_days` means: only on days whose day of the year divides by it.
+- A source read without an error goes into `answered.json`. One that returns an error goes into `skipped.json` with the reason, and the run goes on. `every_days` means: only on days whose day of the year divides by it.
 - Look up every `github.com/` key that any source or the last catalog names and the GitHub search didn't return. If that fails, the run stops.
 
-**Rules for threat lists:**
+**Rules for threat lists:** the item with `kind` `dns` in `policy/feeds.json` is the `resolver`. `Fetch` ignores it.
 - Count only lines that are valid host names (or `https?://` addresses for `urls`). Fewer than `min_entries` is an error naming the list and both numbers. A required list that fails stops the run.
 - `manifest_url` names the parts of a split list, in the same folder. It repeats its first line, so fetch each name once.
 - A required list whose `key_env` is empty is an error: `URLHAUS_AUTH_KEY is not set`. Put the key into the address and nowhere else.
@@ -600,7 +613,7 @@ func Resolve(ctx context.Context, c *safehttp.Client, hosts []string) (blocked, 
 
 | Test | Asserts |
 |---|---|
-| `TestFailedSourceIsSkipped` | One source answering 500 lands in `skipped.json`. The candidates of the others are written |
+| `TestFailedSourceIsSkipped` | One source answering 500 lands in `skipped.json` and not in `answered.json`. The candidates of the others are written |
 | `TestFailedLookupStopsTheRun` | An error from `GitHubLookup` ends `collect` with an error and no work folder |
 | `TestEveryRepoIsLookedUp` | Repos named by Flathub, Hacker News and the last catalog are all in the lookup |
 | `TestHostsComeFromThePolicy` | A policy without Homebrew can't reach `formulae.brew.sh` |
@@ -715,12 +728,12 @@ jobs:
     permissions: { contents: write, id-token: write, attestations: write }
 ```
 
-`harvest`: build; restore `work/state` with `actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0`, on `main` only, and save it again after a successful gate; unless `bootstrap`, `gh release download` the last catalog into `work/previous`, then check it with `gh attestation verify --repo "$GITHUB_REPOSITORY"` and `similaire-harvest verify`; collect, gate, snapshot, verify; upload `dist/` with `actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2`. The job summary shows counts, reason names and skipped sources only, because names and links from strangers would render as Markdown there.
+`harvest`: build; restore `work/state` with `actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0`, on `main` only, and save it again after a successful gate; unless `bootstrap`, `gh release download` the last catalog into `work/previous`, then check it with `gh attestation verify --repo "$GITHUB_REPOSITORY"` and `similaire-harvest verify`; collect, gate, snapshot, verify; upload `dist/` with `actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2`. The job summary shows counts, reason names, and skipped and doubted sources only, because names and links from strangers would render as Markdown there.
 
 `publish`: download with `actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2`; run `verify` again; sign with `actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2`; then `gh release create --latest` without `report.json`. Pass inputs and file values through `env:`, never inside a `run:` script. Only the `collect` step gets `URLHAUS_AUTH_KEY`.
 
 - [ ] **Step 2: Run the whole thing on your machine.** `GITHUB_TOKEN=$(gh auth token) make harvest`. Expected: `verify` passes, more than 40,000 entries, and `report.json` lists every held app with its reasons. Read 50 held and 50 published apps by hand. Put the counts per source and any wrong decision in the pull request.
-- [ ] **Step 3: Write `docs/RUNBOOK.md`** with the exact commands for four jobs: take one app down (a line in `policy/deny.txt`, merge, run `harvest` with `publish`); drop a source whose owner objects (delete it from `policy/sources.json`, merge, run with `big_change` and `publish`); go back to an older catalog (`gh release edit OLD_TAG --latest`); and stop everything (`gh workflow disable harvest.yml`).
+- [ ] **Step 3: Write `docs/RUNBOOK.md`** with the exact commands for five jobs: take one app down (a line in `policy/deny.txt`, merge, run `harvest` with `publish`); drop a source whose owner objects (delete it from `policy/sources.json`, merge, run with `big_change` and `publish`); let a doubted source through (read the report, then run with `big_change`); go back to an older catalog (`gh release edit OLD_TAG --latest`); and stop everything (`gh workflow disable harvest.yml`).
 - [ ] **Step 4: Commit and open the pull request.** `make check` must pass, which also checks the action pins.
 
 ```bash
@@ -731,7 +744,7 @@ git add .github/workflows/harvest.yml docs/RUNBOOK.md Makefile && git commit -m 
 - [ ] **Step 6: Publish the first catalog.** Run it again with `bootstrap` and `publish`. Expected: `gh attestation verify manifest.json --repo Rellebruhh/Similaire` passes on a fresh download from `releases/latest/download/manifest.json`.
 - [ ] **Step 7: Practise.** With the architect, take one harmless app down and time it. Expected: it is gone from the new catalog and listed in `delisted.ndjson`. Then point "latest" at the older release and back. If GitHub refuses that on an immutable release, write down what works instead.
 
-The launch sites fill up over the first days: 3,000 pages a day each means about 11 days for the largest. Apps without a date, from Wikidata and Open VSX, appear 30 days after the first run.
+The launch sites fill up over the first days: 3,000 pages a day each means about 11 days for the largest. Apps without a date, from Wikidata and Open VSX, appear 30 days after the first run. If Wikidata is still down on that run, it shows up in `doubted` when it returns with 14,000 new apps, and needs one run with `big_change`.
 
 ---
 

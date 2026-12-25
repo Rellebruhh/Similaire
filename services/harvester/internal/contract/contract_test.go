@@ -119,6 +119,38 @@ func TestSampleUsesKnownSources(t *testing.T) {
 	}
 }
 
+// When a store's own page is the app's link, one bad file reported on that store must not condemn everything else on it.
+func TestStoreHostsAreShared(t *testing.T) {
+	raw, err := os.ReadFile(root + "policy/shared_hosts.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := map[string]bool{}
+	for _, h := range strings.Fields(string(raw)) {
+		shared[h] = true
+	}
+	stores := 0
+	for _, line := range sampleLines(t) {
+		var e struct {
+			Key, URL string
+			Sources  []struct{ URL string }
+		}
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatal(err)
+		}
+		if e.URL != e.Sources[0].URL {
+			continue
+		}
+		stores++
+		if host, _, _ := strings.Cut(e.Key, "/"); !shared[host] {
+			t.Errorf("%s hosts apps for others but is missing from policy/shared_hosts.txt", host)
+		}
+	}
+	if stores < 4 {
+		t.Errorf("only %d sample entries link to a store page", stores)
+	}
+}
+
 func TestCatalogRejects(t *testing.T) {
 	c, line := checker(t), sampleLines(t)[0]
 	edit := func(field string, value any) string {
