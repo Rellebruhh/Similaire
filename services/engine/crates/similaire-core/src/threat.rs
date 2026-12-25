@@ -1,0 +1,389 @@
+//! Threat lists: names and addresses that other people have reported as harmful, and what is known to be gone.
+//!
+//! The domain list holds about half a million names, so every question is a lookup in a set, never a scan.
+
+use std::collections::{BTreeSet, HashSet};
+
+use url::{Host, Url, form_urlencoded};
+
+use crate::link::{Link, normalize_path};
+use crate::policy::{Policy, list_lines};
+
+const GITHUB: &str = "github.com";
+const GITHUB_RAW: &str = "raw.githubusercontent.com";
+
+/// One spelling for a host name: lower case, without `www.` and a trailing dot, and in `xn--` form when it is not
+/// Latin. `None` for anything that can't be a host name, and for names without a dot.
+pub(crate) fn host_name(raw: &str) -> Option<String> {
+    let lower = raw.trim().to_lowercase();
+    let plain =
+        |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.' | '_');
+    let name = if lower.chars().all(plain) {
+        lower
+    } else if lower
+        .chars()
+        .any(|c| c.is_ascii() && !c.is_ascii_alphanumeric() && !matches!(c, '-' | '.' | '_'))
+    {
+        // Anything else would let `Url` read a path, a login or a port out of a line of a list.
+        return None;
+    } else {
+        match Url::parse(&format!("https://{lower}/")).ok()?.host()? {
+            Host::Domain(domain) => domain.to_owned(),
+            _ => return None,
+        }
+    };
+    let name = name.strip_suffix('.').unwrap_or(&name);
+    let name = name.strip_prefix("www.").unwrap_or(name);
+    name.contains('.').then(|| name.to_owned())
+}
+
+/// A listed address: where it sits on its host.
+type Address = (String, String, String);
+
+#[derive(Debug, Clone)]
+pub struct Threats {
+    /// Listed names, and the hosts of listed addresses.
+    domains: HashSet<String>,
+    /// `(host, path, query)` of every listed address that has a path. The path is in `normalize_path` form without a
+    /// trailing slash.
+    addresses: BTreeSet<Address>,
+    shared_hosts: HashSet<String>,
+    gone_keys: HashSet<String>,
+    gone_hosts: HashSet<String>,
+}
+
+/// `raw.githubusercontent.com/o/r/…` is the same place as `github.com/o/r/…`.
+fn canonical_host(host: &str) -> &str {
+    if host == GITHUB_RAW { GITHUB } else { host }
+}
+
+fn trim_slashes(path: String) -> String {
+    path.trim_end_matches('/').to_owned()
+}
+
+impl Threats {
+    /// `domains` and `urls` are the lists as downloaded, one entry per line. `gone_keys` and `gone_hosts` name repos
+    /// and hosts that no longer exist.
+    pub fn new(
+        domains: &str,
+        urls: &str,
+        gone_keys: &str,
+        gone_hosts: &str,
+        policy: &Policy,
+    ) -> Threats {
+        let mut threats = Threats {
+            domains: list_lines(domains).filter_map(|d| host_name(&d)).collect(),
+            addresses: BTreeSet::new(),
+            shared_hosts: policy.shared_hosts.clone(),
+            gone_keys: list_lines(gone_keys).collect(),
+            gone_hosts: list_lines(gone_hosts)
+                .filter_map(|h| host_name(&h))
+                .collect(),
+        };
+        for line in urls.lines() {
+            threats.add_address(line.trim());
+        }
+        threats
+    }
+
+    fn add_address(&mut self, line: &str) {
+        let Ok(url) = Url::parse(line) else { return };
+        let Some(Host::Domain(domain)) = url.host() else {
+            return;
+        };
+        let Some(host) = host_name(domain) else {
+            return;
+        };
+        let mut path = trim_slashes(normalize_path(url.path()));
+        if host == GITHUB {
+            // Anyone can upload to someone else's repo here, so these addresses say nothing about the repo.
+            let lower = path.to_lowercase();
+            let mut parts = lower.split('/').filter(|p| !p.is_empty());
+            let owner = parts.next();
+            if owner == Some("user-attachments") || matches!(parts.nth(1), Some("files" | "assets"))
+            {
+                return;
+            }
+        }
+        let host = canonical_host(&host).to_owned();
+        if host == GITHUB {
+            path = path.to_lowercase();
+        }
+        self.domains.insert(host.clone());
+        if !path.is_empty() {
+            let query = url.query().unwrap_or_default().to_owned();
+            self.addresses.insert((host, path, query));
+        }
+    }
+
+    /// True when the link, or something the lists say about its place, is reported as harmful.
+    pub fn lists(&self, link: &Link) -> bool {
+        self.lists_host(&link.host) || self.lists_path(link)
+    }
+
+    /// The host or a parent domain is listed. A listed name that is a shared platform doesn't count: one bad page
+    /// there says nothing about everyone else.
+    fn lists_host(&self, host: &str) -> bool {
+        let mut rest = host;
+        loop {
+            if self.domains.contains(rest) && !self.shared_hosts.contains(rest) {
+                return true;
+            }
+            match rest.split_once('.') {
+                Some((_, parent)) => rest = parent,
+                None => return false,
+            }
+        }
+    }
+
+    /// A listed address on the same host sits at or below the link's own path.
+    fn lists_path(&self, link: &Link) -> bool {
+        let Some((_, tail)) = link.key.split_once('/') else {
+            return false;
+        };
+        let (path, query) = tail.split_once('?').unwrap_or((tail, ""));
+        let host = canonical_host(&link.host);
+        let path = format!("/{}", path.trim_end_matches('/'));
+        if path == "/" {
+            return false;
+        }
+        // On a store the query names the app, so a listed address for another app there is not this one.
+        let wanted: Vec<(String, String)> = form_urlencoded::parse(query.as_bytes())
+            .into_owned()
+            .collect();
+        let start = (host.to_owned(), path.clone(), String::new());
+        self.addresses
+            .range(start..)
+            .take_while(|(h, p, _)| h == host && p.starts_with(&path))
+            .filter(|(_, p, _)| {
+                p.strip_prefix(&path)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+            .any(|(_, _, q)| {
+                wanted.is_empty()
+                    || form_urlencoded::parse(q.as_bytes())
+                        .into_owned()
+                        .any(|pair| wanted.contains(&pair))
+            })
+    }
+
+    /// The key is in `gone_keys`, or the host of the key is in `gone_hosts`.
+    pub fn is_gone(&self, key: &str) -> bool {
+        let host = key.split_once('/').map_or(key, |(host, _)| host);
+        self.gone_keys.contains(key) || self.gone_hosts.contains(host)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::link::parse_link;
+    use crate::policy::PolicyFiles;
+
+    fn policy(shared: &str) -> Policy {
+        Policy::parse(&PolicyFiles {
+            limits: include_str!("../../../../../policy/limits.json"),
+            sources: include_str!("../../../../../policy/sources.json"),
+            categories: "[]",
+            lures: "",
+            blocked_links: "",
+            shared_hosts: shared,
+            allow: "",
+            deny: "",
+        })
+        .unwrap()
+    }
+
+    fn link(raw: &str) -> Link {
+        parse_link(raw, &[]).unwrap()
+    }
+
+    fn threats(domains: &str, urls: &str, shared: &str) -> Threats {
+        Threats::new(domains, urls, "", "", &policy(shared))
+    }
+
+    #[test]
+    fn host_names_have_one_spelling() {
+        for (raw, want) in [
+            ("Evil.Example", Some("evil.example")),
+            ("www.evil.example", Some("evil.example")),
+            ("evil.example.", Some("evil.example")),
+            ("  evil.example  ", Some("evil.example")),
+            ("b\u{fc}cher.example", Some("xn--bcher-kva.example")),
+            (
+                "\u{43f}\u{440}\u{438}\u{43c}\u{435}\u{440}.example",
+                Some("xn--e1afmkfd.example"),
+            ),
+            ("localhost", None),
+            ("www.com", None),
+            ("", None),
+            ("evil.example/path", None),
+            ("user@evil.example", None),
+            ("evil.example:8080", None),
+            ("0.0.0.0 evil.example", None),
+        ] {
+            assert_eq!(host_name(raw).as_deref(), want, "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_listed_name_covers_itself_www_and_subdomains_only() {
+        let t = threats("listed.example\nwww.other.example\n", "", "");
+        for raw in [
+            "https://listed.example/",
+            "https://www.listed.example/x",
+            "https://app.listed.example/",
+            "https://a.b.listed.example/",
+            "https://other.example/",
+        ] {
+            assert!(t.lists(&link(raw)), "{raw}");
+        }
+        for raw in [
+            "https://notlisted.example/",
+            "https://listed.example.org/",
+            "https://sub.example/",
+        ] {
+            assert!(!t.lists(&link(raw)), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_listed_parent_covers_every_level_below_it() {
+        let t = threats("a.b.example\n", "", "");
+        assert!(t.lists(&link("https://x.a.b.example/")));
+        assert!(!t.lists(&link("https://b.example/")));
+    }
+
+    #[test]
+    fn a_shared_platform_named_alone_is_ignored_but_its_listed_subdomains_count() {
+        let t = threats(
+            "github.io\nbad.github.io\nsites.google.com\n",
+            "",
+            "github.io\nsites.google.com\n",
+        );
+        assert!(!t.lists(&link("https://good.github.io/")));
+        assert!(!t.lists(&link("https://github.io/")));
+        assert!(t.lists(&link("https://bad.github.io/")));
+        assert!(t.lists(&link("https://deeper.bad.github.io/")));
+        assert!(!t.lists(&link("https://sites.google.com/view/good")));
+    }
+
+    #[test]
+    fn the_shared_list_ignores_case_and_www() {
+        let t = threats("sites.example\n", "", "WWW.Sites.Example\n");
+        assert!(!t.lists(&link("https://sites.example/")));
+    }
+
+    #[test]
+    fn a_listed_address_covers_what_is_at_or_below_the_link() {
+        let t = threats(
+            "",
+            "http://shop.example:8080/files/setup?x=1\nhttp://shop.example/other/",
+            "shop.example",
+        );
+        assert!(t.lists(&link("https://shop.example/files")));
+        assert!(t.lists(&link("https://shop.example/files/setup")));
+        assert!(t.lists(&link("https://shop.example/other")));
+        assert!(!t.lists(&link("https://shop.example/filesystem")));
+        assert!(!t.lists(&link("https://shop.example/files-old")));
+        assert!(!t.lists(&link("https://shop.example/fil")));
+        assert!(!t.lists(&link("https://shop.example/files/deeper/than")));
+        assert!(!t.lists(&link("https://shop.example/")));
+        assert!(!t.lists(&link("https://shop.example")));
+        assert!(!t.lists(&link("https://other.example/files")));
+    }
+
+    #[test]
+    fn a_listed_address_lists_its_whole_host_unless_the_host_is_shared() {
+        let urls = "http://dropper.example/a/b.exe\nhttps://www.dropbox.com/scl/fi/abc/setup.zip";
+        let t = threats("", urls, "dropbox.com");
+        assert!(t.lists(&link("https://dropper.example/about")));
+        assert!(t.lists(&link("https://dropper.example/")));
+        assert!(t.lists(&link("https://sub.dropper.example/")));
+        assert!(!t.lists(&link("https://dropbox.com/dash")));
+        assert!(!t.lists(&link("https://www.dropbox.com/")));
+        assert!(!t.lists(&link("https://www.dropbox.com/sclx")));
+        assert!(t.lists(&link("https://www.dropbox.com/scl")));
+        assert!(t.lists(&link("https://www.dropbox.com/scl/fi")));
+        let strict = threats("", urls, "");
+        assert!(strict.lists(&link("https://www.dropbox.com/")));
+    }
+
+    #[test]
+    fn raw_files_count_as_the_repo_and_paths_ignore_case() {
+        let urls = "https://raw.githubusercontent.com/Bad-Owner/Raw-Repo/main/payload.txt\n\
+            https://github.com/bad-owner/bad-repo/releases/download/v1/setup.zip";
+        let t = threats("", urls, "github.com\nraw.githubusercontent.com");
+        assert!(t.lists(&link("https://github.com/bad-owner/raw-repo")));
+        assert!(t.lists(&link("https://github.com/Bad-Owner/Bad-Repo")));
+        assert!(!t.lists(&link("https://github.com/bad-owner/other-repo")));
+        assert!(!t.lists(&link("https://github.com/")));
+    }
+
+    #[test]
+    fn uploads_to_someone_elses_repo_say_nothing_about_that_repo() {
+        let urls = "https://github.com/good/victim/files/1234567/invoice.zip\n\
+            https://github.com/good/victim/assets/1/x.png\n\
+            https://github.com/user-attachments/files/1/x.zip\n\
+            https://github.com/good/Victim/FILES/9/y.zip";
+        let t = threats("", urls, "github.com");
+        assert!(!t.lists(&link("https://github.com/good/victim")));
+        assert!(!t.lists(&link("https://github.com/user-attachments")));
+        // A branch called files on the raw host is a real file in the repo.
+        let raw = threats(
+            "",
+            "https://raw.githubusercontent.com/o/r/files/x.sh",
+            "github.com",
+        );
+        assert!(raw.lists(&link("https://github.com/o/r")));
+    }
+
+    #[test]
+    fn on_a_store_a_listed_address_for_another_app_is_not_this_app() {
+        let urls = "https://marketplace.visualstudio.com/items?itemName=bad.ext&x=1";
+        let t = threats("", urls, "marketplace.visualstudio.com");
+        assert!(t.lists(&link(
+            "https://marketplace.visualstudio.com/items?itemName=bad.ext"
+        )));
+        assert!(!t.lists(&link(
+            "https://marketplace.visualstudio.com/items?itemName=good.ext"
+        )));
+    }
+
+    #[test]
+    fn a_link_with_only_a_query_has_no_path_to_match() {
+        let t = threats("", "https://www.youtube.com/watch?v=abc", "youtube.com");
+        assert!(t.lists(&link("https://www.youtube.com/watch?v=abc")));
+        assert!(!t.lists(&link("https://www.youtube.com/?v=abc")));
+    }
+
+    #[test]
+    fn junk_lines_are_ignored() {
+        let t = threats(
+            "# c\n\nnodot\n1 2\n",
+            "# c\nnot a url\nhttps://1.2.3.4/x\nhttp://[::1]/x",
+            "",
+        );
+        assert!(!t.lists(&link("https://good.example/x")));
+        assert!(t.domains.is_empty());
+        assert!(t.addresses.is_empty());
+    }
+
+    #[test]
+    fn gone_keys_and_hosts() {
+        let t = Threats::new(
+            "",
+            "",
+            "# c\nGitHub.com/Old/Repo\n",
+            "www.Dead.example\n",
+            &policy(""),
+        );
+        assert!(t.is_gone("github.com/old/repo"));
+        assert!(!t.is_gone("github.com/old/other"));
+        assert!(!t.is_gone("github.com"));
+        assert!(t.is_gone("dead.example"));
+        assert!(t.is_gone("dead.example/app"));
+        assert!(!t.is_gone("sub.dead.example"));
+        assert!(!t.is_gone("dead.example.org"));
+    }
+}
