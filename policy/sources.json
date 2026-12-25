@@ -1,0 +1,132 @@
+[
+  {
+    "name": "homebrew",
+    "reviewed": true,
+    "urls": ["https://formulae.brew.sh/api/cask.json"],
+    "terms": "BSD-2-Clause: https://github.com/Homebrew/homebrew-cask"
+  },
+  {
+    "name": "flathub",
+    "reviewed": true,
+    "urls": ["https://dl.flathub.org/repo/appstream/x86_64/appstream.xml.gz"],
+    "terms": "Public index. Each app states a licence for its own description: https://docs.flathub.org/docs/for-app-authors/metainfo-guidelines"
+  },
+  {
+    "name": "f-droid",
+    "reviewed": true,
+    "urls": ["https://f-droid.org/repo/index-v2.json"],
+    "terms": "AGPL-3.0, like this project: https://gitlab.com/fdroid/fdroiddata"
+  },
+  {
+    "name": "izzyondroid",
+    "reviewed": true,
+    "urls": ["https://apt.izzysoft.de/fdroid/repo/index-v2.json"],
+    "terms": "Public index in F-Droid's format: https://apt.izzysoft.de/fdroid/"
+  },
+  {
+    "name": "scoop",
+    "reviewed": true,
+    "urls": [
+      "https://codeload.github.com/ScoopInstaller/Extras/tar.gz/refs/heads/master",
+      "https://codeload.github.com/ScoopInstaller/Main/tar.gz/refs/heads/master"
+    ],
+    "terms": "Unlicense: https://github.com/ScoopInstaller/Extras"
+  },
+  {
+    "name": "wordpress-plugins",
+    "reviewed": true,
+    "urls": ["https://api.wordpress.org/plugins/info/1.2/"],
+    "min_users": 1000,
+    "terms": "Public API without stated limits: https://codex.wordpress.org/WordPress.org_API"
+  },
+  {
+    "name": "wikidata",
+    "reviewed": false,
+    "every_days": 7,
+    "urls": ["https://query.wikidata.org/sparql"],
+    "terms": "CC0: https://www.wikidata.org/wiki/Wikidata:Licensing"
+  },
+  {
+    "name": "github",
+    "reviewed": false,
+    "urls": ["https://api.github.com/graphql"],
+    "terms": "Official API: https://docs.github.com/en/site-policy/acceptable-use-policies/github-acceptable-use-policies"
+  },
+  {
+    "name": "firefox-addons",
+    "reviewed": false,
+    "urls": ["https://addons.mozilla.org/api/v5/addons/search/"],
+    "min_users": 1000,
+    "terms": "Public API: https://mozilla.github.io/addons-server/topics/api/overview.html"
+  },
+  {
+    "name": "open-vsx",
+    "reviewed": false,
+    "urls": ["https://open-vsx.org/api/-/search"],
+    "min_users": 10000,
+    "terms": "Public API, terms don't restrict automated reading: https://open-vsx.org/terms-of-use"
+  },
+  {
+    "name": "mcp-registry",
+    "reviewed": false,
+    "urls": ["https://registry.modelcontextprotocol.io/v0/servers"],
+    "terms": "CC0: https://modelcontextprotocol.io/registry/terms-of-service"
+  },
+  {
+    "name": "obsidian-plugins",
+    "reviewed": false,
+    "urls": [
+      "https://raw.githubusercontent.com/obsidianmd/obsidian-releases/HEAD/community-plugins.json",
+      "https://raw.githubusercontent.com/obsidianmd/obsidian-releases/HEAD/community-plugin-stats.json"
+    ],
+    "min_users": 5000,
+    "terms": "Public list without a stated licence: https://github.com/obsidianmd/obsidian-releases"
+  },
+  {
+    "name": "huggingface-spaces",
+    "reviewed": false,
+    "urls": ["https://huggingface.co/api/spaces"],
+    "min_likes": 20,
+    "terms": "Public API, 500 requests per 5 minutes: https://huggingface.co/docs/hub/rate-limits"
+  },
+  {
+    "name": "appimagehub",
+    "reviewed": false,
+    "urls": ["https://appimage.github.io/feed.json"],
+    "terms": "Offered for reuse: https://github.com/AppImage/appimage.github.io"
+  },
+  {
+    "name": "peerpush",
+    "reviewed": false,
+    "urls": ["https://peerpush.com/sitemap.xml"],
+    "page": "^https://peerpush\\.com/p/[^/]+$",
+    "terms": "robots.txt allows search and AI use, terms don't forbid reading: https://peerpush.com/terms"
+  },
+  {
+    "name": "tinylaunch",
+    "reviewed": false,
+    "urls": ["https://www.tinylaunch.com/sitemap.xml"],
+    "page": "^https://www\\.tinylaunch\\.com/launch/[0-9]+-[^/]+$",
+    "terms": "robots.txt allows product pages, terms don't forbid reading: https://www.tinylaunch.com/tos"
+  },
+  {
+    "name": "uneed",
+    "reviewed": false,
+    "urls": ["https://www.uneed.best/sitemap_index.xml"],
+    "page": "^https://www\\.uneed\\.best/tool/[^/]+$",
+    "terms": "robots.txt allows product pages, terms don't forbid reading: https://www.uneed.best/terms-of-use"
+  },
+  {
+    "name": "devhunt",
+    "reviewed": false,
+    "urls": ["https://devhunt.org/sitemap.xml"],
+    "page": "^https://devhunt\\.org/tool/[^/]+$",
+    "terms": "robots.txt allows everything we read. The site has no terms page"
+  },
+  {
+    "name": "hackernews",
+    "reviewed": false,
+    "urls": ["https://hn.algolia.com/api/v1/search_by_date"],
+    "terms": "Public API: https://hn.algolia.com/api"
+  }
+]

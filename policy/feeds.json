@@ -23,5 +23,12 @@
     "min_entries": 1000,
     "required": true,
     "terms": "Free for not-for-profit use with a personal key. Look up only, never republish: https://abuse.ch/terms-of-use/"
+  },
+  {
+    "name": "cloudflare-dns",
+    "kind": "dns",
+    "url": "https://security.cloudflare-dns.com/dns-query",
+    "required": true,
+    "terms": "Public malware-filtering resolver, no key: https://developers.cloudflare.com/1.1.1.1/setup/"
   }
 ]
