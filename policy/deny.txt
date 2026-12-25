@@ -1,0 +1,2 @@
+# Keys that must never be listed, one per line, for example: github.com/owner/repo
+# This is the takedown switch: merge a line here, run the harvest workflow, and the entry is gone.

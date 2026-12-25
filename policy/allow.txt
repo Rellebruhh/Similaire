@@ -1,0 +1,3 @@
+# Keys a maintainer has looked at and cleared, one per line, for example: github.com/owner/repo
+# Clears these holds: too_new, owner_too_new, lure_text, hidden_text, lookalike_host, delisted.
+# Never clears an active threat listing, a bad link or an entry in deny.txt.

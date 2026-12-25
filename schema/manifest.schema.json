@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Similaire snapshot manifest",
+  "description": "manifest.json, published with every snapshot. Check each file's sha256 before you open it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "generated_at", "commit", "entries", "feeds", "files"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "generated_at": { "$ref": "#/$defs/utc", "description": "Show this date to people. Warn when it is more than 3 days old." },
+    "commit": { "description": "Commit of this repository whose code and policy made the snapshot.", "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "entries": { "type": "integer", "minimum": 1 },
+    "feeds": {
+      "description": "Threat lists used for this snapshot.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "entries", "fetched_at"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+          "entries": { "type": "integer", "minimum": 1 },
+          "fetched_at": { "$ref": "#/$defs/utc" }
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "bytes", "sha256"],
+        "properties": {
+          "name": { "enum": ["catalog.ndjson", "catalog.sqlite", "delisted.ndjson"] },
+          "bytes": { "type": "integer", "minimum": 0 },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "utc": { "type": "string", "format": "date-time", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$" }
+  }
+}

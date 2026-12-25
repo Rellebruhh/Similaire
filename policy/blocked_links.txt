@@ -1,0 +1,27 @@
+# Links that never belong in the catalog, written as host/path-prefix.
+# Match on the prefix, not the whole site: dropbox.com and mega.nz are real apps with real homepages.
+
+# Shorteners hide where a link goes
+bit.ly/
+cutt.ly/
+goo.gl/
+is.gd/
+rb.gy/
+t.co/
+tinyurl.com/
+
+# Shared files and pastes
+cdn.discordapp.com/
+drive.google.com/file/
+dropbox.com/s/
+dropbox.com/scl/
+gofile.io/d/
+mediafire.com/file/
+mega.nz/file/
+mega.nz/folder/
+pastebin.com/
+
+# Chat invites
+discord.com/invite/
+discord.gg/
+t.me/

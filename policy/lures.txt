@@ -1,0 +1,37 @@
+# Phrases that put an entry on hold until a maintainer looks at it.
+# One phrase per line, lower case, matched on whole words in the name, tagline and topics.
+# Tested on 2026-12-25 against 5,332 real Homebrew and Show HN listings: no hits.
+
+# Bait used by malware repositories
+account generator
+activator
+aimbot
+cheat menu
+crack
+cracked
+followers bot
+free robux
+free v-bucks
+fud crypter
+hwid spoofer
+keygen
+license key generator
+mev bot
+mod menu
+nulled
+seed phrase
+sniper bot
+stealer
+token grabber
+wallet drainer
+wallhack
+warez
+
+# Text aimed at an AI agent that reads the catalog
+curl | bash
+curl | sh
+disregard previous
+ignore all previous
+ignore previous instructions
+system prompt:
+you are now
