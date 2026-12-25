@@ -359,7 +359,13 @@ mod tests {
 
     #[test]
     fn every_download_extension_is_refused_in_any_case() {
-        for ext in DOWNLOAD_EXTENSIONS {
+        // Written out here on purpose: a test that loops over the constant can't notice a typo in it.
+        let extensions = [
+            "7z", "apk", "appimage", "bat", "cmd", "crx", "deb", "dmg", "exe", "iso", "jar", "msi",
+            "pkg", "ps1", "rar", "rpm", "scr", "xpi", "zip",
+        ];
+        assert_eq!(extensions.len(), 19);
+        for ext in extensions {
             for e in [ext.to_owned(), ext.to_uppercase()] {
                 assert!(
                     parse_link(&format!("https://good.example/a/app.{e}"), &[]).is_err(),
@@ -375,9 +381,18 @@ mod tests {
                 "{ext} is only a name"
             );
         }
-        assert_eq!(DOWNLOAD_EXTENSIONS.len(), 19);
         assert!(parse_link("https://good.example/app.exe?x=1", &[]).is_err());
         assert!(parse_link("https://good.example/app.exe#x", &[]).is_err());
+    }
+
+    #[test]
+    fn the_href_limit_holds_when_the_key_is_short() {
+        // Slashes collapse in the key, so only the href is long.
+        let raw = format!("https://good.example/{}", "/".repeat(2100));
+        assert!(parse_link(&raw, &[]).is_err());
+        let fits = format!("https://good.example/{}", "/".repeat(1000));
+        let link = parse_link(&fits, &[]).unwrap();
+        assert_eq!(link.key, "good.example");
     }
 
     #[test]
