@@ -34,28 +34,65 @@ fn kept_parameter(host: &str) -> Option<&'static str> {
     }
 }
 
-/// Decodes `%xx` so `setup.ex%65` is seen as `setup.exe`. Bytes that are not valid UTF-8 are replaced.
+/// Decodes every `%xx` so `setup.ex%65` is seen as `setup.exe`. Bytes that are not valid UTF-8 are replaced.
 fn percent_decode(path: &str) -> String {
     let bytes = path.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while let Some(&b) = bytes.get(i) {
-        let hex = |at: usize| bytes.get(at).and_then(|&h| (h as char).to_digit(16));
-        if b == b'%'
-            && let (Some(hi), Some(lo)) = (hex(i + 1), hex(i + 2))
-        {
-            out.push((hi * 16 + lo) as u8);
-            i += 3;
-        } else {
-            out.push(b);
-            i += 1;
+        match escape_at(bytes, i) {
+            Some(value) => {
+                out.push(value);
+                i += 3;
+            }
+            None => {
+                out.push(b);
+                i += 1;
+            }
         }
     }
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn is_download(path: &str) -> bool {
-    let lower = path.trim_end_matches('/').to_lowercase();
+/// The byte written as `%xx` at `at`, if there is one.
+fn escape_at(bytes: &[u8], at: usize) -> Option<u8> {
+    if bytes.get(at) != Some(&b'%') {
+        return None;
+    }
+    let digit = |i: usize| bytes.get(i).and_then(|&h| char::from(h).to_digit(16));
+    let value = digit(at + 1)? * 16 + digit(at + 2)?;
+    u8::try_from(value).ok()
+}
+
+/// One spelling for each path: unreserved escapes decoded, other escapes in upper case, repeated slashes collapsed.
+/// Threat lists and block lists are compared against this form, so every caller must use it.
+pub(crate) fn normalize_path(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = String::with_capacity(path.len());
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        if let Some(value) = escape_at(bytes, i) {
+            let c = char::from(value);
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~') {
+                out.push(c);
+            } else {
+                out.push_str(&format!("%{value:02X}"));
+            }
+            i += 3;
+        } else {
+            let c = char::from(b);
+            // Url writes the path as ASCII, so a byte is a character. Anything else is kept as it came.
+            if !(c == '/' && out.ends_with('/')) {
+                out.push(c);
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+fn is_download(decoded_path: &str) -> bool {
+    let lower = decoded_path.trim_end_matches('/').to_lowercase();
     DOWNLOAD_EXTENSIONS.iter().any(|ext| {
         lower
             .strip_suffix(ext)
@@ -63,17 +100,32 @@ fn is_download(path: &str) -> bool {
     })
 }
 
-fn github_key(host: &str, path: &str) -> Option<String> {
+/// The characters `schema/app.schema.json` allows after the host in `key` and `url`.
+fn schema_path_char(c: char) -> bool {
+    matches!(c, '!' | '#'..=';' | '=' | '?'..='[' | ']'..='~')
+}
+
+fn github_key(path: &str) -> String {
     let mut parts = path.split('/').filter(|p| !p.is_empty());
-    let owner = parts.next()?;
-    let repo = parts.next()?;
-    let repo = repo.strip_suffix(".git").unwrap_or(repo);
-    Some(format!("{host}/{owner}/{repo}").to_lowercase())
+    let owner = parts.next();
+    let repo = parts
+        .next()
+        .map(str::to_lowercase)
+        .map(|r| r.strip_suffix(".git").map(str::to_owned).unwrap_or(r));
+    let mut key = String::from("github.com");
+    for part in [owner.map(str::to_lowercase), repo].into_iter().flatten() {
+        if !part.is_empty() {
+            key.push('/');
+            key.push_str(&part);
+        }
+    }
+    key
 }
 
 /// Checks a link from a stranger and gives its canonical form, or refuses it.
 ///
-/// `blocked` holds `host/path-prefix` entries, for example `bit.ly/`.
+/// `blocked` holds `host/path-prefix` entries, for example `bit.ly/`. The `key` and `href` of an accepted link
+/// always fit `schema/app.schema.json`.
 pub fn parse_link(raw: &str, blocked: &[String]) -> Result<Link, BadLink> {
     let url = Url::parse(raw.trim()).map_err(|_| BadLink)?;
     if url.scheme() != "https"
@@ -86,18 +138,28 @@ pub fn parse_link(raw: &str, blocked: &[String]) -> Result<Link, BadLink> {
     let Some(Host::Domain(domain)) = url.host() else {
         return Err(BadLink);
     };
-    let full_host = domain.trim_end_matches('.');
+    // One trailing dot is the same host. More are not a host at all, and could hide an IP address.
+    let full_host = domain.strip_suffix('.').unwrap_or(domain);
     let host = full_host.strip_prefix("www.").unwrap_or(full_host);
-    if !host.contains('.') || host.starts_with('.') || host.ends_with('.') {
+    let labels: Vec<&str> = host.split('.').collect();
+    let plain_label = |l: &&str| {
+        !l.is_empty()
+            && l.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    let numeric_last = labels
+        .last()
+        .is_some_and(|l| l.chars().all(|c| c.is_ascii_digit()));
+    if labels.len() < 2 || !labels.iter().all(plain_label) || numeric_last {
         return Err(BadLink);
     }
 
     let path = url.path();
-    let decoded = percent_decode(path);
-    if is_download(&decoded) {
+    if is_download(&percent_decode(path)) {
         return Err(BadLink);
     }
-    let target = format!("{host}{decoded}").to_lowercase();
+    let normal = normalize_path(path);
+    let target = format!("{host}{normal}").to_lowercase();
     if blocked
         .iter()
         .map(|b| b.trim().to_lowercase())
@@ -113,18 +175,32 @@ pub fn parse_link(raw: &str, blocked: &[String]) -> Result<Link, BadLink> {
                 .finish()
         })
     });
-    let suffix = query.as_ref().map(|q| format!("?{q}")).unwrap_or_default();
+    let suffix = query.map(|q| format!("?{q}")).unwrap_or_default();
 
+    let trimmed = normal.trim_end_matches('/');
     let key = if host == "github.com" {
-        github_key(host, path)
+        github_key(trimmed)
+    } else if trimmed.is_empty() && !suffix.is_empty() {
+        format!("{host}/{suffix}")
     } else {
-        None
+        format!("{host}{trimmed}{suffix}")
+    };
+    let href = format!("https://{full_host}{path}{suffix}");
+
+    let key_tail_ok = key
+        .split_once('/')
+        .is_none_or(|(_, tail)| tail.chars().all(schema_path_char));
+    if key.chars().count() > 512
+        || href.chars().count() > 2048
+        || !key_tail_ok
+        || !href.chars().skip("https://".len()).all(schema_path_char)
+    {
+        return Err(BadLink);
     }
-    .unwrap_or_else(|| format!("{host}{}{suffix}", path.trim_end_matches('/')));
 
     Ok(Link {
-        href: format!("https://{full_host}{path}{suffix}"),
-        lookalike: host.split('.').any(|label| label.starts_with("xn--")),
+        href,
+        lookalike: labels.iter().any(|label| label.starts_with("xn--")),
         host: host.to_owned(),
         key,
     })
@@ -190,5 +266,213 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 0);
+    }
+
+    fn ok(raw: &str) -> Link {
+        parse_link(raw, &[]).unwrap_or_else(|_| panic!("refused {raw}"))
+    }
+
+    #[test]
+    fn href_keeps_the_host_and_path_and_one_parameter() {
+        assert_eq!(
+            ok("https://www.Good.example/App/?via=hn#top").href,
+            "https://www.good.example/App/"
+        );
+        assert_eq!(ok("https://good.example").href, "https://good.example/");
+        assert_eq!(
+            ok("https://play.google.com/store/apps/details?hl=en&id=org.one#x").href,
+            "https://play.google.com/store/apps/details?id=org.one"
+        );
+        assert_eq!(ok("https://www.good.example/").host, "good.example");
+    }
+
+    #[test]
+    fn named_parameters_are_kept_on_their_hosts() {
+        assert_eq!(
+            ok("https://marketplace.visualstudio.com/items?itemName=pub.ext&x=1").key,
+            "marketplace.visualstudio.com/items?itemName=pub.ext"
+        );
+        assert_eq!(
+            ok("https://www.youtube.com/watch?v=abc&t=3").key,
+            "youtube.com/watch?v=abc"
+        );
+        assert_eq!(
+            ok("https://good.example/watch?v=abc").key,
+            "good.example/watch"
+        );
+    }
+
+    #[test]
+    fn a_query_right_after_the_host_still_fits_the_key_pattern() {
+        assert_eq!(
+            ok("https://www.youtube.com/?v=abc").key,
+            "youtube.com/?v=abc"
+        );
+        assert_eq!(ok("https://youtube.com?v=abc").key, "youtube.com/?v=abc");
+        assert_eq!(
+            ok("https://play.google.com/?id=a.b").key,
+            "play.google.com/?id=a.b"
+        );
+    }
+
+    #[test]
+    fn hosts_may_only_hold_letters_digits_and_hyphens() {
+        for raw in [
+            "https://my_app.example/",
+            "https://a\"b.example/",
+            "https://a{b}.example/",
+            "https://a|b.example/",
+            "https://good..example/",
+            "https://.good.example/",
+            "https://good.example../",
+            "https://www..good.example/",
+        ] {
+            assert!(parse_link(raw, &[]).is_err(), "{raw}");
+        }
+        assert_eq!(ok("https://good.example./").host, "good.example");
+        assert_eq!(ok("https://good.example./").href, "https://good.example/");
+    }
+
+    #[test]
+    fn trailing_dots_cannot_hide_an_ip_address() {
+        for raw in [
+            "https://192.168.1.1../setup",
+            "https://127.1../",
+            "https://0x7f.1../",
+            "https://169.254.169.254../",
+            "https://192.168.1.1./",
+            "https://good.123/",
+        ] {
+            assert!(parse_link(raw, &[]).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn refuses_what_would_break_the_contract_by_length() {
+        let long = format!("https://good.example/{}", "a".repeat(600));
+        assert!(parse_link(&long, &[]).is_err());
+        let ok_key = format!("https://good.example/{}", "a".repeat(400));
+        assert!(parse_link(&ok_key, &[]).is_ok());
+        let long_query = format!("https://www.youtube.com/watch?v={}", "a".repeat(2100));
+        assert!(parse_link(&long_query, &[]).is_err());
+    }
+
+    #[test]
+    fn every_download_extension_is_refused_in_any_case() {
+        for ext in DOWNLOAD_EXTENSIONS {
+            for e in [ext.to_owned(), ext.to_uppercase()] {
+                assert!(
+                    parse_link(&format!("https://good.example/a/app.{e}"), &[]).is_err(),
+                    "{e}"
+                );
+                assert!(
+                    parse_link(&format!("https://good.example/a/app.{e}/"), &[]).is_err(),
+                    "{e}/"
+                );
+            }
+            assert!(
+                parse_link(&format!("https://good.example/a/{ext}"), &[]).is_ok(),
+                "{ext} is only a name"
+            );
+        }
+        assert_eq!(DOWNLOAD_EXTENSIONS.len(), 19);
+        assert!(parse_link("https://good.example/app.exe?x=1", &[]).is_err());
+        assert!(parse_link("https://good.example/app.exe#x", &[]).is_err());
+    }
+
+    #[test]
+    fn refuses_logins_and_ports() {
+        for raw in [
+            "https://:pw@good.example/",
+            "https://user@good.example/",
+            "https://user:pw@good.example/",
+            "https://good.example:8443/",
+            "http://good.example/",
+            "ftp://good.example/",
+            "good.example",
+            "",
+        ] {
+            assert!(parse_link(raw, &[]).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn the_block_list_sees_through_spelling() {
+        let blocked = vec![
+            "discord.com/invite/".to_owned(),
+            "  Dropbox.com/s/ ".to_owned(),
+            String::new(),
+        ];
+        for raw in [
+            "https://discord.com/invite/rust",
+            "https://discord.com//invite/rust-lang",
+            "https://discord.com/%69nvite/rust",
+            "https://discord.com/INVITE/rust",
+            "https://DISCORD.com/invite/x",
+            "https://www.dropbox.com/s/abc",
+            "https://www.dropbox.com/%73/abc",
+        ] {
+            assert!(parse_link(raw, &blocked).is_err(), "{raw}");
+        }
+        assert!(parse_link("https://discord.com/", &blocked).is_ok());
+        assert!(parse_link("https://dropbox.com/scl/x", &blocked).is_ok());
+    }
+
+    #[test]
+    fn one_page_has_one_key() {
+        let a = ok("https://open-vsx.org/extension/bad-owner/bad-ext").key;
+        assert_eq!(
+            ok("https://open-vsx.org/extension/bad%2Downer/bad-ext").key,
+            a
+        );
+        assert_eq!(
+            ok("https://open-vsx.org/extension//bad-owner/bad-ext").key,
+            a
+        );
+        assert_eq!(ok("https://good.example/a%2fb").key, "good.example/a%2Fb");
+        assert_eq!(ok("https://good.example/a%2Fb").key, "good.example/a%2Fb");
+    }
+
+    #[test]
+    fn normalizes_paths() {
+        assert_eq!(normalize_path("/a%2Db%7ec%2e/x"), "/a-b~c./x");
+        assert_eq!(normalize_path("/a%2fb%3a%c3%a9"), "/a%2Fb%3A%C3%A9");
+        assert_eq!(normalize_path("//a///b//"), "/a/b/");
+        assert_eq!(normalize_path("/100%/%zz/%4"), "/100%/%zz/%4");
+        assert_eq!(normalize_path(""), "");
+    }
+
+    #[test]
+    fn github_keys_are_lower_case_and_have_no_git_or_slash() {
+        for (raw, key) in [
+            (
+                "https://github.com/Good-Owner/Good-App.GIT",
+                "github.com/good-owner/good-app",
+            ),
+            (
+                "https://github.com/good-owner/good-app.git/",
+                "github.com/good-owner/good-app",
+            ),
+            (
+                "https://github.com/good-owner/.git",
+                "github.com/good-owner",
+            ),
+            ("https://github.com/Good-Owner", "github.com/good-owner"),
+            ("https://github.com/Good-Owner/", "github.com/good-owner"),
+            ("https://www.GitHub.com/", "github.com"),
+            (
+                "https://github.com//Good-Owner//Good-App",
+                "github.com/good-owner/good-app",
+            ),
+        ] {
+            assert_eq!(ok(raw).key, key, "{raw}");
+        }
+    }
+
+    #[test]
+    fn lookalike_only_when_a_label_starts_with_xn() {
+        assert!(!ok("https://good.example/").lookalike);
+        assert!(!ok("https://a-xn--b.example/").lookalike);
+        assert!(ok("https://sub.xn--pple-43d.example/").lookalike);
     }
 }
