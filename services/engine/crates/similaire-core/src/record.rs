@@ -28,6 +28,10 @@ pub struct Candidate {
     pub hn_points: Option<u64>,
     pub users: Option<u64>,
     pub archived: bool,
+    /// True when this record was only fetched because something else named the repo. It speaks for the repo but is
+    /// not a listing: it never appears in `sources`.
+    #[serde(default)]
+    pub lookup: bool,
 }
 
 /// What an entry says about the app's popularity and freshness.

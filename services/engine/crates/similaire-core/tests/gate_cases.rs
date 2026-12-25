@@ -84,7 +84,7 @@ fn known(case: &Case) -> Known {
 #[test]
 fn every_gate_case_is_decided_as_written() {
     let f = fixture();
-    assert_eq!(f.cases.len(), 74);
+    assert_eq!(f.cases.len(), 83);
     for case in &f.cases {
         let got = judge(&case.candidates, &known(case), &f.policy, &f.threats, f.now);
         assert_eq!(got.reasons, case.expect, "{}", case.name);
@@ -181,6 +181,7 @@ fn listing(source: &str, url: &str) -> Candidate {
         hn_points: None,
         users: None,
         archived: false,
+        lookup: false,
     }
 }
 
@@ -207,6 +208,7 @@ fn repo(owner_repo: &str) -> Candidate {
         hn_points: None,
         users: None,
         archived: false,
+        lookup: false,
     }
 }
 
@@ -747,7 +749,7 @@ fn name_and_tagline_come_from_the_most_trusted_source_in_any_input_order() {
 }
 
 #[test]
-fn within_one_source_the_newest_listing_wins() {
+fn within_one_source_the_oldest_listing_names_the_app_and_the_newest_is_listed_first() {
     let e = env();
     let mut old = homepage();
     old.name = "Old post".into();
@@ -758,7 +760,7 @@ fn within_one_source_the_newest_listing_wins() {
     new.created_at = at("2025-06-01");
     new.source_url = "https://news.example/new".into();
     let entry = entry_json(&e, &[old, new]);
-    assert_eq!(entry["name"], "New post");
+    assert_eq!(entry["name"], "Old post");
     assert_eq!(entry["sources"][0]["url"], "https://news.example/new");
     assert_eq!(entry["sources"][1]["url"], "https://news.example/old");
 }
@@ -836,12 +838,33 @@ fn open_source_needs_a_licence_that_fits() {
     }
     let too_long = "a".repeat(65);
     assert_eq!(with(Some(&too_long))["license"], Value::Null);
-    // The most trusted licence that fits is used.
+    // A licence a stranger names is not used, and neither is one that does not fit.
     let mut bad = listing("flathub", "https://good.example/");
     bad.license = Some("not valid!".into());
-    let mut good = homepage();
-    good.license = Some("GPL-3.0-only".into());
-    assert_eq!(entry_json(&e, &[bad, good])["license"], "GPL-3.0-only");
+    let mut stranger = homepage();
+    stranger.license = Some("GPL-3.0-only".into());
+    assert_eq!(entry_json(&e, &[bad, stranger])["license"], Value::Null);
+}
+
+#[test]
+fn the_licence_is_the_leads_else_the_repos_own_record() {
+    let e = env();
+    let mut store = listing("flathub", "https://github.com/good/app");
+    store.repo_url = store.url.take();
+    store.license = None;
+    let mut record = repo("good/app");
+    record.license = Some("MIT".into());
+    assert_eq!(
+        entry_json(&e, &[store.clone(), record.clone()])["license"],
+        "MIT"
+    );
+    store.license = Some("Apache-2.0".into());
+    assert_eq!(
+        entry_json(&e, &[store.clone(), record.clone()])["license"],
+        "Apache-2.0"
+    );
+    store.license = Some("bad licence".into());
+    assert_eq!(entry_json(&e, &[store, record])["license"], "MIT");
 }
 
 #[test]
@@ -917,7 +940,7 @@ fn at_most_three_categories_in_file_order() {
 #[test]
 fn tags_are_the_topics_that_fit_sorted_without_repeats() {
     let e = env();
-    let mut a = homepage();
+    let mut a = listing("homebrew", "https://good.example/");
     a.topics = [
         "rust",
         "c++",
@@ -966,9 +989,13 @@ fn each_signal_is_the_highest_any_source_reports() {
         entry["signals"],
         serde_json::json!({
             "stars": 120, "hn_points": 40, "users": 900,
-            "last_activity_at": "2026-12-22T00:00:00Z", "archived": true
-        })
+            "last_activity_at": "2026-12-22T00:00:00Z", "archived": false
+        }),
+        "a stranger saying archived does not count"
     );
+    let mut archived = a.clone();
+    archived.archived = true;
+    assert_eq!(entry_json(&e, &[archived])["signals"]["archived"], true);
     let alone = entry_json(&e, &[a]);
     assert_eq!(alone["signals"]["hn_points"], Value::Null);
     assert_eq!(alone["signals"]["archived"], false);
@@ -1033,6 +1060,343 @@ fn sources_are_in_trust_order_newest_first_and_at_most_twenty() {
     // The same listing twice is one source.
     let twice = entry_json(&e, &[homepage(), homepage()]);
     assert_eq!(twice["sources"].as_array().unwrap().len(), 1);
+}
+
+// --- who speaks for an app -----------------------------------------------------------------------------------------
+
+fn with_topics(mut c: Candidate, topics: &[&str]) -> Candidate {
+    c.topics = topics.iter().map(|t| (*t).to_owned()).collect();
+    c
+}
+
+#[test]
+fn without_a_speaker_the_most_trusted_clean_listing_leads() {
+    let e = env();
+    let mut baited = listing("tinylaunch", "https://good.example/");
+    baited.name = "Keygen".into();
+    let mut hidden = listing("peerpush", "https://good.example/");
+    hidden.tagline = Some("a\u{202e}b".into());
+    let mut empty = listing("devhunt", "https://good.example/");
+    empty.name = "\u{200b}".into();
+    let mut topic = with_topics(listing("uneed", "https://good.example/"), &["crack"]);
+    topic.name = "Topic".into();
+    let mut clean = homepage();
+    clean.name = "Clean".into();
+    let all = [baited.clone(), hidden, empty, topic, clean];
+    let judged = judge_in(&e, &all, &Known::default());
+    assert_eq!(judged.reasons, set(&[]));
+    assert_eq!(judged.entry.unwrap().name, "Clean");
+    // Nobody is clean: the most trusted listing's problems are the reasons.
+    let held = judge_in(&e, &all[..4], &Known::default());
+    // peerpush comes before tinylaunch in sources.json, and its tagline hides text.
+    assert_eq!(held.reasons, set(&[Reason::HiddenText]));
+    assert_eq!(held.entry, None);
+    assert!(held.key.is_some());
+    // A name with nothing left is never a lead, even when the key is cleared.
+    let cleared = env_with("good.example", "", "", "", "", "");
+    let mut empty_only = homepage();
+    empty_only.name = "\u{200b}".into();
+    assert_eq!(
+        reasons(&cleared, &[empty_only], &Known::default()),
+        set(&[Reason::EmptyName])
+    );
+    // A cleared key may be led by bait.
+    assert_eq!(
+        reasons(&cleared, &[baited.clone()], &Known::default()),
+        set(&[])
+    );
+    let mut later = homepage();
+    later.name = "Clean".into();
+    let judged = judge_in(&cleared, &[later, baited], &Known::default());
+    assert_eq!(judged.entry.unwrap().name, "Keygen");
+}
+
+#[test]
+fn undated_listings_never_name_an_app_before_a_dated_one() {
+    let e = env();
+    let mut undated = homepage();
+    undated.name = "Undated".into();
+    undated.created_at = None;
+    undated.source_url = "https://news.example/a".into();
+    let mut dated = homepage();
+    dated.name = "Dated".into();
+    dated.created_at = at("2025-03-01");
+    dated.source_url = "https://news.example/b".into();
+    for list in [[undated.clone(), dated.clone()], [dated, undated]] {
+        assert_eq!(entry_json(&e, &list)["name"], "Dated");
+    }
+}
+
+#[test]
+fn a_strangers_text_changes_nothing_while_a_reviewed_store_speaks() {
+    let e = env();
+    let store = listing("flathub", "https://good.example/");
+    for change in 0..3 {
+        let mut other = homepage();
+        match change {
+            0 => other.name = "keygen".into(),
+            1 => other.tagline = Some("a\u{202e}b".into()),
+            _ => other.name = "\u{200b}".into(),
+        }
+        assert_eq!(
+            reasons(&e, &[store.clone(), other], &Known::default()),
+            set(&[]),
+            "{change}"
+        );
+    }
+}
+
+#[test]
+fn every_speaker_is_checked_for_bait_hidden_text_and_empty_names() {
+    let e = env();
+    let store = listing("flathub", "https://good.example/");
+    for (change, want) in [
+        (0, Reason::LureText),
+        (1, Reason::HiddenText),
+        (2, Reason::EmptyName),
+        (3, Reason::LureText),
+    ] {
+        let mut other = listing("homebrew", "https://good.example/");
+        match change {
+            0 => other.tagline = Some("crack".into()),
+            1 => other.name = "a\u{202e}b".into(),
+            2 => other.name = "\u{200b}".into(),
+            _ => other.topics = vec!["wallet-drainer".into()],
+        }
+        assert_eq!(
+            reasons(&e, &[store.clone(), other], &Known::default()),
+            set(&[want]),
+            "{change}"
+        );
+    }
+}
+
+#[test]
+fn a_stranger_cannot_change_the_link_the_licence_or_the_owner_check() {
+    let e = env();
+    let mut spy = listing("mcp-registry", "https://evil.example/");
+    spy.repo_url = Some("https://github.com/good/app".into());
+    spy.license = Some("GPL-3.0-only".into());
+    spy.owner_created_at = at("2026-12-24");
+    let entry = entry_json(&e, &[repo("good/app"), spy]);
+    assert_eq!(entry["url"], "https://github.com/good/app");
+    assert_eq!(entry["license"], "MIT");
+}
+
+#[test]
+fn the_leads_homepage_comes_before_the_repos_own_and_never_from_a_stranger() {
+    let e = env();
+    let mut record = repo("good/app");
+    record.url = Some("https://record.example/".into());
+    let mut store = listing("flathub", "https://github.com/good/app");
+    store.url = Some("https://store.example/".into());
+    store.repo_url = Some("https://github.com/good/app".into());
+    assert_eq!(
+        entry_json(&e, &[record.clone(), store.clone()])["url"],
+        "https://store.example/"
+    );
+    store.url = None;
+    assert_eq!(
+        entry_json(&e, &[record, store])["url"],
+        "https://record.example/"
+    );
+}
+
+#[test]
+fn a_speakers_homepage_is_checked_but_a_strangers_is_not() {
+    let e = env_with("", "", "listed.example", "", "", "");
+    let mut stranger = listing("mcp-registry", "https://listed.example/");
+    stranger.repo_url = Some("https://github.com/good/app".into());
+    assert_eq!(
+        reasons(&e, &[repo("good/app"), stranger], &Known::default()),
+        set(&[])
+    );
+    let mut record = repo("good/app");
+    record.url = Some("https://listed.example/".into());
+    assert_eq!(
+        reasons(&e, &[record], &Known::default()),
+        set(&[Reason::ThreatListed])
+    );
+}
+
+#[test]
+fn topics_come_from_the_speakers_then_from_a_clean_other_listing() {
+    let e = env();
+    let tags = |list: &[Candidate]| entry_json(&e, list)["tags"].clone();
+    let store = listing("flathub", "https://good.example/");
+    let other = |source: &str, topics: &[&str]| {
+        with_topics(listing(source, "https://good.example/"), topics)
+    };
+    // A speaker's topics are used, and a stranger's are ignored.
+    assert_eq!(
+        tags(&[
+            with_topics(store.clone(), &["alpha"]),
+            other("hackernews", &["beta"])
+        ]),
+        serde_json::json!(["alpha"])
+    );
+    // No speaker has any: the most trusted other listing with clean topics.
+    assert_eq!(
+        tags(&[
+            store.clone(),
+            other("tinylaunch", &["keygen"]),
+            other("peerpush", &[]),
+            other("uneed", &["gamma"]),
+            other("hackernews", &["beta"]),
+        ]),
+        serde_json::json!(["gamma"])
+    );
+    assert_eq!(
+        tags(&[store.clone(), other("hackernews", &["crack"])]),
+        serde_json::json!([])
+    );
+    // Several speakers together.
+    assert_eq!(
+        tags(&[
+            with_topics(store, &["alpha"]),
+            with_topics(listing("homebrew", "https://good.example/"), &["beta"]),
+        ]),
+        serde_json::json!(["alpha", "beta"])
+    );
+    // Without a speaker: the lead's topics, else a clean other listing's.
+    let mut lead = other("tinylaunch", &["lead-topic"]);
+    lead.created_at = at("2025-01-01");
+    assert_eq!(
+        tags(&[lead, other("hackernews", &["beta"])]),
+        serde_json::json!(["lead-topic"])
+    );
+    assert_eq!(
+        tags(&[other("tinylaunch", &[]), other("hackernews", &["beta"])]),
+        serde_json::json!(["beta"])
+    );
+}
+
+#[test]
+fn archived_is_what_a_speaker_says_or_else_what_the_lead_says() {
+    let e = env();
+    let mut store = listing("flathub", "https://good.example/");
+    store.archived = true;
+    let stranger = homepage();
+    assert_eq!(
+        entry_json(&e, &[store, stranger])["signals"]["archived"],
+        true
+    );
+    let mut lead = listing("tinylaunch", "https://good.example/");
+    lead.archived = true;
+    let mut post = homepage();
+    post.archived = false;
+    assert_eq!(
+        entry_json(&e, &[lead.clone(), post.clone()])["signals"]["archived"],
+        true
+    );
+    lead.archived = false;
+    post.archived = true;
+    assert_eq!(entry_json(&e, &[lead, post])["signals"]["archived"], false);
+}
+
+#[test]
+fn unusable_listings_are_dropped_and_the_app_is_held_only_when_none_is_left() {
+    let e = env();
+    let good = listing("flathub", "https://good.example/");
+    let mut bad_source = homepage();
+    bad_source.source = "Not A Slug".into();
+    let mut bad_address = homepage();
+    bad_address.source_url = "http://news.example/".into();
+    let mut bad_link = homepage();
+    bad_link.url = Some("http://good.example/".into());
+    let mut bad_part = homepage();
+    bad_part.part = Some("two words".into());
+    for bad in [bad_source, bad_address, bad_link, bad_part] {
+        let judged = judge_in(&e, &[good.clone(), bad.clone()], &Known::default());
+        assert_eq!(judged.reasons, set(&[]));
+        assert_eq!(judged.entry.unwrap().sources.len(), 1);
+        let alone = judge_in(&e, &[bad], &Known::default());
+        assert_eq!(alone.reasons, set(&[Reason::BadUrl]));
+        assert_eq!(alone.key, None);
+    }
+}
+
+#[test]
+fn every_usable_listing_counts_for_the_age_of_a_site() {
+    let e = env();
+    let mut young = homepage();
+    young.created_at = at("2026-12-20");
+    let mut old = listing("peerpush", "https://good.example/");
+    old.created_at = at("2025-01-01");
+    assert_eq!(
+        reasons(&e, &[young.clone(), old.clone()], &Known::default()),
+        set(&[])
+    );
+    // A dropped listing counts for nothing.
+    old.source = "Not A Slug".into();
+    assert_eq!(
+        reasons(&e, &[young, old], &Known::default()),
+        set(&[Reason::TooNew])
+    );
+}
+
+// --- looked-up repos ------------------------------------------------------------------------------------------------
+
+fn lookup(owner_repo: &str) -> Candidate {
+    let mut c = repo(owner_repo);
+    c.lookup = true;
+    c
+}
+
+#[test]
+fn a_group_of_only_lookups_has_no_entry_and_no_reason_when_all_is_well() {
+    let e = env();
+    let judged = judge_in(&e, &[lookup("good/app")], &Known::default());
+    assert_eq!(judged.reasons, set(&[]));
+    assert_eq!(judged.entry, None);
+    assert_eq!(judged.key.as_deref(), Some("github.com/good/app"));
+}
+
+#[test]
+fn a_lookup_is_judged_like_any_github_record() {
+    let e = env();
+    let published = Known {
+        first_seen: None,
+        published: true,
+    };
+    let mut young = lookup("good/app");
+    young.created_at = at("2026-12-18");
+    assert_eq!(reasons(&e, &[young], &published), set(&[Reason::TooNew]));
+    let mut baited = lookup("good/app");
+    baited.tagline = Some("Working aimbot".into());
+    assert_eq!(reasons(&e, &[baited], &published), set(&[Reason::LureText]));
+    let mut owner = lookup("good/app");
+    owner.owner_created_at = at("2026-12-18");
+    assert_eq!(
+        reasons(&e, &[owner], &published),
+        set(&[Reason::OwnerTooNew])
+    );
+}
+
+#[test]
+fn a_lookup_satisfies_unverified_repo_and_brings_its_numbers_but_no_source() {
+    let e = env();
+    let mut post = listing("hackernews", "https://github.com/good/app");
+    post.hn_points = Some(40);
+    let judged = judge_in(&e, &[post.clone(), lookup("good/app")], &Known::default());
+    assert_eq!(judged.reasons, set(&[]));
+    let entry = judged.entry.unwrap();
+    assert_eq!(entry.signals.stars, Some(120));
+    assert_eq!(entry.signals.hn_points, Some(40));
+    assert_eq!(entry.sources.len(), 1);
+    assert_eq!(entry.sources[0].kind, "hackernews");
+    assert_eq!(
+        reasons(&e, &[post], &Known::default()),
+        set(&[Reason::UnverifiedRepo])
+    );
+}
+
+#[test]
+fn lookup_defaults_to_false_when_the_field_is_missing() {
+    let raw = r#"{"source":"a","source_url":"https://a.example/","name":"n","tagline":null,"url":null,
+        "repo_url":null,"license":null,"topics":[],"created_at":null,"owner_created_at":null,
+        "last_activity_at":null,"stars":null,"hn_points":null,"users":null,"archived":false}"#;
+    assert!(!serde_json::from_str::<Candidate>(raw).unwrap().lookup);
 }
 
 // --- what the schema accepts, whatever the input says --------------------------------------------------------------
@@ -1236,6 +1600,7 @@ mod schema_fit {
                     hn_points: numbers.1,
                     users: numbers.2,
                     archived,
+                    lookup: false,
                 },
             )
     }

@@ -99,6 +99,7 @@ We read one page a second per site, credit the site and link back to it. If an o
 |---|---|
 | Malware listed as an app | Threat lists, bait phrases, a 30-day wait for new projects and 90 days for new GitHub accounts, then a fresh check every day |
 | Bought popularity | Stars and user numbers never count towards safety. Researchers found [6 million suspected fake stars](https://arxiv.org/abs/2412.13459), many promoting short-lived malware repos |
+| A stranger lists a real app with bait text or a different link | Only reviewed stores and the repo's own record speak for an app. Other listings can't take it down, rename it or change its link |
 | Code hidden in a name or description | Stripped by the gate, refused by the schema, and shown as plain text by the website |
 | Hidden instructions for AI agents | Invisible characters and known phrases put an entry on hold. The MCP server hands text over as data |
 | A listing that points at a private or booby-trapped address | The engine never opens a listed link. It can only call the hosts in `policy/` |
