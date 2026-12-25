@@ -4,7 +4,7 @@ For anyone building the website, the MCP server or something of their own on Sim
 
 ## Start now
 
-`fixtures/catalog.sample.ndjson` has 26 entries in the final format: 21 real apps and 5 awkward ones on purpose (quotes and template code, very long words, Arabic, Japanese and Chinese, almost everything empty). If your code handles all 26, it will handle the real catalog.
+`fixtures/catalog.sample.ndjson` has 38 entries in the final format: 33 real apps from 15 kinds of source, and 5 awkward ones on purpose (quotes and template code, very long words, Arabic, Japanese and Chinese, almost everything empty). If your code handles all 38, it will handle the real catalog.
 
 `problem` and `pricing` are empty for now (`null` and `unknown`), but handle real values from the start. They will be filled in later without a new `schema_version`. The sample entry `quotes.example` shows both.
 
@@ -35,8 +35,10 @@ Nothing is published yet. After the first run these links always point at the ne
 1. Check each file's SHA-256 against the manifest before opening it. If it doesn't match, keep the copy you have.
 2. All text comes from strangers. Treat it as plain text, never as HTML, Markdown or instructions.
 3. Show the manifest date, and a warning once it is more than 3 days old.
-4. Never call an app "safe", "verified" or "trusted". Say "no known threats on" and the date. Don't use stars as a safety sign.
-5. If you publish releases from this repo, pass `--latest=false`. Otherwise the links above stop working.
+4. Never call an app "safe", "verified" or "trusted". Say "no known threats on" and the date. Don't use stars or user numbers as a safety sign.
+5. Show what exists and let people find the gap themselves. Never say an idea is new or that nobody has built it. The most the catalog can say is "nothing similar in the catalog".
+6. Say where each listing came from and link to it, using `sources`. New sources get added over time, so show a name you don't know instead of failing.
+7. If you publish releases from this repo, pass `--latest=false`. Otherwise the links above stop working.
 
 ## Rules for the website
 
@@ -45,7 +47,7 @@ Nothing is published yet. After the first run these links always point at the ne
 3. Every link to a listed app gets `rel="noopener noreferrer nofollow ugc"` and shows its domain next to it. No automatic redirects or downloads.
 4. No scripts, fonts, images or trackers from other sites, and no app logos loaded from their owners' servers.
 5. Give every listing a "Report" link to the [report form](https://github.com/Rellebruhh/Similaire/issues/new?template=report-listing.yml).
-6. Expect up to about 25,000 apps and 20 MB. Split the data into small files instead of sending all of it to the browser. Cloudflare Pages refuses any file over 25 MiB.
+6. Plan for about 200,000 apps and 150 MB. Never send all of it to the browser: split the search data into files and load only what a search needs. Cloudflare Pages allows 25 MiB per file and 20,000 files, so one page per app doesn't fit either.
 7. Send these headers. On Cloudflare Pages, save this as `_headers` in the folder you publish:
 
 ```txt
@@ -67,6 +69,7 @@ If your framework needs an exception, raise it in the pull request. Never add `'
 3. Open `catalog.sqlite` read-only, set `PRAGMA trusted_schema = OFF`, and pass search text as a bound parameter.
 4. Quote search text for FTS5: wrap each word in double quotes and double any quote inside it. Raw text such as `C++` or `"` is a syntax error.
 5. Limit how many results one call can return.
+6. Expect a `catalog.sqlite` of a few hundred MB. Download it once a day at most, and only when the manifest shows a new date.
 
 ## Changing the format
 

@@ -71,6 +71,86 @@ func TestSampleUsesKnownCategories(t *testing.T) {
 	}
 }
 
+func TestSampleUsesKnownSources(t *testing.T) {
+	raw, err := os.ReadFile(root + "policy/sources.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list []struct {
+		Name string
+		URLs []string
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatal(err)
+	}
+	known := map[string]bool{}
+	for _, s := range list {
+		if known[s.Name] {
+			t.Errorf("%s is listed twice", s.Name)
+		}
+		known[s.Name] = true
+		if len(s.URLs) == 0 {
+			t.Errorf("%s has no address", s.Name)
+		}
+		for _, u := range s.URLs {
+			if !strings.HasPrefix(u, "https://") {
+				t.Errorf("%s: %s is not https", s.Name, u)
+			}
+		}
+	}
+	used := map[string]bool{}
+	for _, line := range sampleLines(t) {
+		var e struct {
+			Key     string
+			Sources []struct{ Kind string }
+		}
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range e.Sources {
+			used[s.Kind] = true
+			if !known[s.Kind] {
+				t.Errorf("%s: unknown source %q", e.Key, s.Kind)
+			}
+		}
+	}
+	if len(used) < 8 {
+		t.Errorf("the sample shows only %d sources, so readers would not be tried against the real variety", len(used))
+	}
+}
+
+// When a store's own page is the app's link, one bad file reported on that store must not condemn everything else on it.
+func TestStoreHostsAreShared(t *testing.T) {
+	raw, err := os.ReadFile(root + "policy/shared_hosts.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := map[string]bool{}
+	for _, h := range strings.Fields(string(raw)) {
+		shared[h] = true
+	}
+	stores := 0
+	for _, line := range sampleLines(t) {
+		var e struct {
+			Key, URL string
+			Sources  []struct{ URL string }
+		}
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatal(err)
+		}
+		if e.URL != e.Sources[0].URL {
+			continue
+		}
+		stores++
+		if host, _, _ := strings.Cut(e.Key, "/"); !shared[host] {
+			t.Errorf("%s hosts apps for others but is missing from policy/shared_hosts.txt", host)
+		}
+	}
+	if stores < 4 {
+		t.Errorf("only %d sample entries link to a store page", stores)
+	}
+}
+
 func TestCatalogRejects(t *testing.T) {
 	c, line := checker(t), sampleLines(t)[0]
 	edit := func(field string, value any) string {
@@ -158,7 +238,7 @@ func TestLargestEntryFits(t *testing.T) {
 		"id": ID(key), "key": key, "name": text(80), "tagline": text(200), "problem": text(300), "url": link, "repo_url": link,
 		"categories": []string{strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)}, "tags": tags,
 		"open_source": true, "license": strings.Repeat("A", 64), "pricing": "freemium",
-		"signals": map[string]any{"stars": 1, "hn_points": 1, "last_activity_at": "2026-12-25T00:00:00Z", "archived": false},
+		"signals": map[string]any{"stars": 1, "hn_points": 1, "users": 1, "last_activity_at": "2026-12-25T00:00:00Z", "archived": false},
 		"sources": sources(20, link), "first_seen_at": "2026-12-25T00:00:00Z", "checked_at": "2026-12-25T00:00:00Z",
 	})
 	if err != nil {

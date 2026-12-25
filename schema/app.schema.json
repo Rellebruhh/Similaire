@@ -49,10 +49,15 @@
       "description": "Popularity and freshness. Stars can be bought, so never present them as proof of safety.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["stars", "hn_points", "last_activity_at", "archived"],
+      "required": ["stars", "hn_points", "users", "last_activity_at", "archived"],
       "properties": {
         "stars": { "type": ["integer", "null"], "minimum": 0 },
         "hn_points": { "type": ["integer", "null"], "minimum": 0 },
+        "users": {
+          "description": "Installs, daily users or downloads, whichever the store reports.",
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
         "last_activity_at": { "anyOf": [{ "$ref": "#/$defs/utc" }, { "type": "null" }] },
         "archived": { "type": "boolean" }
       }
@@ -66,7 +71,12 @@
         "additionalProperties": false,
         "required": ["kind", "url"],
         "properties": {
-          "kind": { "enum": ["github", "hackernews", "homebrew"] },
+          "kind": {
+            "description": "A name from policy/sources.json. More are added over time, so don't hard-code the list.",
+            "type": "string",
+            "maxLength": 40,
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+          },
           "url": { "$ref": "#/$defs/https" }
         }
       }
