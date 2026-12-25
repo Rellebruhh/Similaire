@@ -10,9 +10,9 @@ Early development. The structure, data contract and safety rules are here. The s
 | Path | What it holds |
 |---|---|
 | `schema/` | The contract: what a catalog entry and a snapshot look like |
-| `policy/` | Safety rules, categories and takedown list, edited by pull request |
+| `policy/` | Sources, safety rules, categories and takedown list, edited by pull request |
 | `fixtures/` | A sample catalog to build against now, and the cases the safety gate must pass |
-| `services/harvester/` | Go. Collects from public APIs, builds and checks snapshots |
+| `services/harvester/` | Go. Collects from 19 public indexes, APIs and launch sites, builds and checks snapshots |
 | `services/engine/` | Rust. Cleans text, applies the safety rules, merges duplicates. No network code |
 | `services/mcp/` | MCP server, arriving in its own pull request |
 | `apps/web/` | Website, arriving in its own pull request |
