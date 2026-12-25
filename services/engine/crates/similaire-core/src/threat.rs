@@ -57,6 +57,13 @@ fn canonical_host(host: &str) -> &str {
     if host == GITHUB_RAW { GITHUB } else { host }
 }
 
+/// The decoded `name=value` pairs of a query, in lower case. A listed `%42ad.ext` is the same app as `Bad.ext`.
+fn query_pairs(query: &str) -> Vec<(String, String)> {
+    form_urlencoded::parse(query.as_bytes())
+        .map(|(k, v)| (k.to_lowercase(), v.to_lowercase()))
+        .collect()
+}
+
 /// `/owner/repo.git/x` is `/owner/repo/x`, which is how the key of a repo is written.
 fn without_dot_git(path: &str) -> String {
     path.split('/')
@@ -126,7 +133,9 @@ impl Threats {
         }
         self.domains.insert(host.clone());
         if !path.is_empty() {
-            let query = url.query().unwrap_or_default().to_lowercase();
+            let query = form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(query_pairs(url.query().unwrap_or_default()))
+                .finish();
             self.addresses.insert((host, path, query));
         }
     }
@@ -160,19 +169,17 @@ impl Threats {
         };
         let (path, query) = tail.split_once('?').unwrap_or((tail, ""));
         let host = canonical_host(&link.host);
-        let path = format!("/{}", path.trim_end_matches('/')).to_lowercase();
+        let mut path = format!("/{}", path.trim_end_matches('/')).to_lowercase();
         if path == "/" {
             return false;
         }
+        if host == GITHUB {
+            path = without_dot_git(&path);
+        }
         // On a store the query names the app, so a listed address for another app there is not this one.
-        let wanted: Vec<(String, String)> = form_urlencoded::parse(query.to_lowercase().as_bytes())
-            .into_owned()
-            .collect();
+        let wanted = query_pairs(query);
         let same_app = |listed: &str| {
-            wanted.is_empty()
-                || form_urlencoded::parse(listed.as_bytes())
-                    .into_owned()
-                    .any(|pair| wanted.contains(&pair))
+            wanted.is_empty() || query_pairs(listed).iter().any(|pair| wanted.contains(pair))
         };
         self.listed_below(host, &path, &same_app) || self.listed_above(host, &path, &same_app)
     }

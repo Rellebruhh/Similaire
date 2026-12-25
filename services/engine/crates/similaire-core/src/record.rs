@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize, Serializer};
 /// One listing of an app as one source wrote it. Every string is raw text from a stranger.
 ///
 /// The JSON names are the same in the Go collector, so unknown fields are an error rather than silently dropped.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Candidate {
     /// A `name` from `policy/sources.json`. The order of that file is the order of trust.

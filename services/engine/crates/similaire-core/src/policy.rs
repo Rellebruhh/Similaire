@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 
-use crate::link::schema_path_char;
+use crate::gate::key_with_part;
+use crate::link::parse_link;
 use crate::text::matchable;
 
 /// The text of every policy file, as read from disk by the caller.
@@ -41,6 +42,13 @@ pub enum PolicyError {
         file: &'static str,
         line: usize,
         text: String,
+    },
+    #[error("policy/{file}, line {line}: {text:?} would never match. Write {key}")]
+    NeverMatches {
+        file: &'static str,
+        line: usize,
+        text: String,
+        key: String,
     },
 }
 
@@ -120,39 +128,56 @@ pub(crate) fn list_lines(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(str::to_owned)
 }
 
-/// The lines of `allow.txt` or `deny.txt`. Each must be a key as the schema writes it, so a line that could never
-/// match is an error instead of a takedown that silently does nothing.
-fn key_lines(file: &'static str, text: &str) -> Result<Vec<String>, PolicyError> {
+/// The key a line of `allow.txt` or `deny.txt` stands for, written the way the catalog writes it: the line is read as
+/// a link, so `www.`, a query, a repeated slash or an escape disappear, and a `#part` is added the way a listing's
+/// `part` is. `None` when it can't be a key at all.
+fn key_of_line(line: &str, blocked: &[String]) -> Option<String> {
+    let (base, part) = match line.split_once('#') {
+        Some((base, part)) => (base, Some(part)),
+        None => (line, None),
+    };
+    let key = parse_link(&format!("https://{base}"), blocked).ok()?.key;
+    key_with_part(key, part)
+}
+
+/// The lines of `allow.txt` or `deny.txt`. Each must be the key the catalog would write, so a line that could never
+/// match is an error naming the right key instead of a takedown that silently does nothing. Capitals don't matter in
+/// `deny.txt`, because it is compared in lower case.
+fn key_lines(
+    file: &'static str,
+    text: &str,
+    blocked: &[String],
+    ignore_case: bool,
+) -> Result<Vec<String>, PolicyError> {
     let mut keys = Vec::new();
     for (i, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if !is_key(line) {
+        let Some(key) = key_of_line(line, blocked) else {
             return Err(PolicyError::BadKeyLine {
                 file,
                 line: i + 1,
                 text: line.to_owned(),
             });
+        };
+        let same = if ignore_case {
+            key.to_lowercase() == line.to_lowercase()
+        } else {
+            key == line
+        };
+        if !same {
+            return Err(PolicyError::NeverMatches {
+                file,
+                line: i + 1,
+                text: line.to_owned(),
+                key,
+            });
         }
         keys.push(line.to_owned());
     }
     Ok(keys)
-}
-
-/// A host in lower case, and after it a path of the characters the schema allows. No scheme, no trailing slash.
-fn is_key(line: &str) -> bool {
-    let (host, tail) = line
-        .split_once('/')
-        .map_or((line, None), |(h, t)| (h, Some(t)));
-    !host.is_empty()
-        && host
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-'))
-        && tail.is_none_or(|t| !t.is_empty() && t.chars().all(schema_path_char))
-        && !line.ends_with('/')
-        && line.chars().count() <= 512
 }
 
 /// Letters, digits and single dashes: what the schema accepts for a source kind or a category.
@@ -195,8 +220,13 @@ impl Policy {
                 return Err(PolicyError::DuplicateCategory(category.slug.clone()));
             }
         }
-        let allow: HashSet<String> = key_lines("allow.txt", files.allow)?.into_iter().collect();
-        let deny: HashSet<String> = key_lines("deny.txt", files.deny)?
+        let blocked_links: Vec<String> = list_lines(files.blocked_links)
+            .map(|l| l.to_lowercase())
+            .collect();
+        let allow: HashSet<String> = key_lines("allow.txt", files.allow, &blocked_links, false)?
+            .into_iter()
+            .collect();
+        let deny: HashSet<String> = key_lines("deny.txt", files.deny, &blocked_links, true)?
             .into_iter()
             .map(|k| k.to_lowercase())
             .collect();
@@ -239,9 +269,7 @@ impl Policy {
             categories,
             lures,
             keywords,
-            blocked_links: list_lines(files.blocked_links)
-                .map(|l| l.to_lowercase())
-                .collect(),
+            blocked_links,
             shared_hosts: list_lines(files.shared_hosts)
                 .filter_map(|h| crate::threat::host_name(&h))
                 .collect(),
@@ -327,6 +355,14 @@ mod tests {
 
     #[test]
     fn the_real_files_parse() {
+        // A bad line in allow.txt or deny.txt would stop the daily run, so CI reads the files that are really there.
+        let mut real = files(LIMITS, SOURCES, CATEGORIES);
+        real.lures = include_str!("../../../../../policy/lures.txt");
+        real.blocked_links = include_str!("../../../../../policy/blocked_links.txt");
+        real.shared_hosts = include_str!("../../../../../policy/shared_hosts.txt");
+        real.allow = include_str!("../../../../../policy/allow.txt");
+        real.deny = include_str!("../../../../../policy/deny.txt");
+        Policy::parse(&real).unwrap();
         let policy = Policy::parse(&files(LIMITS, SOURCES, CATEGORIES)).unwrap();
         assert_eq!(policy.limits.cooling_off_days, 30);
         assert_eq!(policy.source_rank("homebrew"), Some(0));

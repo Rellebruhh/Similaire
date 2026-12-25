@@ -1,7 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc f3e4adfbec21e97a4075663cf440a2a2e9dcd97582ca94159932d09b360cecad # shrinks to list = [Candidate { source: "github", source_url: "https://a.example/", name: "A", tagline: None, url: None, repo_url: Some("https://github.com/good/app"), license: None, part: None, topics: [], created_at: None, owner_created_at: None, last_activity_at: None, stars: None, hn_points: None, users: None, archived: false, lookup: false }], first_seen = None, published = false

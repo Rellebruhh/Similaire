@@ -193,7 +193,6 @@ func TestCatalogRejects(t *testing.T) {
 	}
 }
 
-// Text nobody can see could still reach an AI agent, so the schema has to refuse every such character and nothing else.
 // 64 bits can be collided on purpose in seconds, and one repeated id fails the whole catalog, so ids are 128 bits.
 func TestIDIsTheFirst32HexCharactersOfTheHash(t *testing.T) {
 	// printf KEY | sha256sum
@@ -208,6 +207,7 @@ func TestIDIsTheFirst32HexCharactersOfTheHash(t *testing.T) {
 	}
 }
 
+// Text nobody can see could still reach an AI agent, so the schema has to refuse every such character and nothing else.
 func TestSchemaRefusesExactlyTheInvisibleCharacters(t *testing.T) {
 	raw, err := os.ReadFile(root + "schema/app.schema.json")
 	if err != nil {

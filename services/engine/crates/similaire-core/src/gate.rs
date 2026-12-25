@@ -49,8 +49,8 @@ pub enum Reason {
     UnverifiedRepo,
 }
 
-/// Whether a key in `allow.txt` clears this reason. It never clears a threat listing, a bad link, a takedown, a repo
-/// that is gone or one nobody looked up.
+/// Whether a key in `allow.txt` clears this reason. It clears `Delisted`, which the caller decides. It never clears a
+/// threat listing, a bad link, an entry in `deny.txt`, a repo that is gone, one nobody looked up or an empty name.
 pub fn allow_clears(reason: Reason) -> bool {
     matches!(
         reason,
@@ -121,7 +121,13 @@ fn fits_tag(s: &str) -> bool {
 pub fn candidate_key(candidate: &Candidate, policy: &Policy) -> Option<String> {
     let raw = candidate.repo_url.as_deref().or(candidate.url.as_deref())?;
     let key = parse_link(raw, policy.blocked_links()).ok()?.key;
-    let Some(part) = candidate.part.as_deref() else {
+    key_with_part(key, candidate.part.as_deref())
+}
+
+/// Adds `#part` to a key. The part is lower-cased and may only hold `a-z 0-9 . _ @ + -`. The key needs a slash first,
+/// and the result at most 512 characters.
+pub(crate) fn key_with_part(key: String, part: Option<&str>) -> Option<String> {
+    let Some(part) = part else {
         return Some(key);
     };
     let part = part.to_lowercase();
@@ -184,7 +190,8 @@ impl<'a> Listing<'a> {
 }
 
 /// The usable listings from the most trusted source to the least. Within a source the oldest comes first and an
-/// undated one last. The input order never matters.
+/// undated one last. After source, date, address and name every other field decides, so the order is total and the
+/// input order never matters.
 fn by_trust<'a>(same_app: &'a [Candidate], policy: &Policy, threats: &Threats) -> Vec<Listing<'a>> {
     let mut listings: Vec<Listing> = same_app
         .iter()
@@ -200,7 +207,7 @@ fn by_trust<'a>(same_app: &'a [Candidate], policy: &Policy, threats: &Threats) -
                 l.c.name.clone(),
             )
         };
-        order(a).cmp(&order(b))
+        order(a).cmp(&order(b)).then_with(|| a.c.cmp(b.c))
     });
     listings
 }
@@ -406,13 +413,15 @@ fn choose_lead<'l, 'a>(
     if let Some((lead, _)) = clean {
         return (lead, BTreeSet::new());
     }
+    // Nobody is clean. A cleared key lets the most trusted listing with a name through, otherwise the most trusted
+    // listing's problems are the reasons.
     let named = judged
         .iter()
         .find(|(_, r)| allowed && !r.contains(&Reason::EmptyName));
-    named.or(judged.first()).map_or_else(
-        || (first, text_reasons(first, max_name, policy)),
-        |(l, r)| (*l, r.clone()),
-    )
+    match named {
+        Some((lead, reasons)) => (lead, reasons.clone()),
+        None => (first, text_reasons(first, max_name, policy)),
+    }
 }
 
 /// Decides whether the listings of one app are published, and builds the entry when they are.
@@ -509,8 +518,7 @@ fn build_entry(
                 .or_else(|| record.and_then(|r| r.homepage.as_ref())),
             lead.repo
                 .as_ref()
-                .or_else(|| record.and_then(|r| r.repo.as_ref()))
-                .or_else(|| speakers.iter().find_map(|l| l.repo.as_ref())),
+                .or_else(|| record.and_then(|r| r.repo.as_ref())),
         )
     };
     let page = homepage.or(repo).unwrap_or(&lead.main);
@@ -521,11 +529,7 @@ fn build_entry(
             .filter(|x| fits_license(x))
             .map(str::to_owned)
     };
-    let license = license_of(lead).or_else(|| {
-        record
-            .filter(|_| !speakers.is_empty())
-            .and_then(|r| license_of(r))
-    });
+    let license = license_of(lead).or_else(|| record.and_then(|r| license_of(r)));
 
     let topics = topics_of(lead, speakers);
     let max_tags = policy.limits.max_tags.min(SCHEMA_MAX_TAGS);

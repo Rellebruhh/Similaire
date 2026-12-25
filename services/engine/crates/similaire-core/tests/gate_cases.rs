@@ -1538,7 +1538,13 @@ fn a_deny_line_copied_from_a_key_with_capitals_takes_the_app_down() {
             judged.key.unwrap()
         };
         assert!(key.chars().any(|c| c.is_ascii_uppercase()), "{key}");
-        for line in [key.clone(), key.to_lowercase()] {
+        // The query parameter name is read as written, so the lower-case spelling of a store key is not a key.
+        let lines = if url.contains("itemName") {
+            vec![key.clone()]
+        } else {
+            vec![key.clone(), key.to_lowercase()]
+        };
+        for line in lines {
             let e = env_with("", &line, "", "", "", "");
             assert_eq!(
                 reasons(&e, &[listing("hackernews", url)], &Known::default()),
@@ -1630,11 +1636,13 @@ fn a_line_that_cannot_be_a_key_is_a_policy_error_naming_the_file_and_line() {
         "https://evil.example",
         "evil.example/",
         "github.com/evil-owner/",
+        "evil.example/a/",
         "evil.example # reported",
-        "Evil.example",
         "evil example",
         "evil.example/a b",
         "evil.example/<x>",
+        "evil.example/#",
+        "evil.example/#two words",
     ] {
         let text = format!("# note\n{line}\n");
         for (allow, deny, file) in [
@@ -1652,12 +1660,75 @@ fn a_line_that_cannot_be_a_key_is_a_policy_error_naming_the_file_and_line() {
         "evil.example",
         "evil.example/a/b",
         "github.com/o/r",
+        "github.com/o",
         "good.example/#p",
+        "good.example/app#p-2",
         "marketplace.visualstudio.com/items?itemName=a.b",
+        "play.google.com/store/apps/details?id=com.evil.app",
         "huggingface.co/spaces/Evil/Drainer",
     ] {
         assert!(policy_with(line, line).is_ok(), "{line}");
     }
+}
+
+#[test]
+fn a_line_that_would_never_match_is_refused_with_the_key_that_would() {
+    // (line, the key the error asks for)
+    for (line, right) in [
+        ("www.evil.example", "evil.example"),
+        ("github.com/evil/kit.git", "github.com/evil/kit"),
+        ("github.com/evil/kit/releases", "github.com/evil/kit"),
+        (
+            "play.google.com/store/apps/details?id=com.evil.app&hl=en",
+            "play.google.com/store/apps/details?id=com.evil.app",
+        ),
+        (
+            "marketplace.visualstudio.com/items?itemName=evil.ext&ssr=false#overview",
+            "marketplace.visualstudio.com/items?itemName=evil.ext#overview",
+        ),
+        (
+            "marketplace.visualstudio.com/items?itemname=evil.ext",
+            "marketplace.visualstudio.com/items",
+        ),
+        ("evil.example/app?ref=hn", "evil.example/app"),
+        ("evil.example//app", "evil.example/app"),
+        ("evil.example/a%2Db", "evil.example/a-b"),
+        ("good.example#p", "good.example/#p"),
+    ] {
+        for (allow, deny, file) in [(line, "", "allow.txt"), ("", line, "deny.txt")] {
+            let error = policy_with(allow, deny).unwrap_err().to_string();
+            assert_eq!(
+                error,
+                format!("policy/{file}, line 1: {line:?} would never match. Write {right}"),
+                "{line}"
+            );
+        }
+    }
+    // Too broad, or not a key at all: a bare top-level name, a bare entry id, a link that is refused anywhere.
+    for line in [
+        "com",
+        "app",
+        "0154820e0d55e5db62f8547001495613",
+        "bit.ly/abc",
+        "evil.example/setup.exe",
+    ] {
+        for (allow, deny) in [(line, ""), ("", line)] {
+            assert!(policy_with(allow, deny).is_err(), "{line}");
+        }
+    }
+}
+
+#[test]
+fn capitals_are_allowed_in_deny_txt_but_not_in_allow_txt() {
+    for line in ["github.com/Evil/Kit", "Evil.example", "evil.example/#P"] {
+        assert!(policy_with("", line).is_ok(), "{line}");
+        assert!(policy_with(line, "").is_err(), "{line}");
+    }
+    let e = env_with("", "github.com/Evil/Kit", "", "", "", "");
+    assert_eq!(
+        reasons(&e, &[repo("evil/kit")], &Known::default()),
+        set(&[Reason::Denied])
+    );
 }
 
 #[test]
@@ -2062,6 +2133,178 @@ fn the_schema_caps_hold_when_the_policy_asks_for_more() {
     assert_eq!(entry["tags"].as_array().unwrap().len(), 20);
 }
 
+// --- round 2 ------------------------------------------------------------------------------------------------------------
+
+#[test]
+fn repo_url_comes_from_the_lead_or_the_repos_own_record_never_from_a_second_store() {
+    let e = env();
+    let mut lead = listing("homebrew", "https://gitlab.com/good/app");
+    lead.part = None;
+    let mut second = listing("flathub", "x");
+    second.url = None;
+    second.repo_url = Some("https://gitlab.com/good/app".into());
+    let entry = entry_json(&e, &[lead, second]);
+    assert_eq!(entry["key"], "gitlab.com/good/app");
+    assert_eq!(entry["repo_url"], Value::Null);
+    assert_eq!(entry["url"], "https://gitlab.com/good/app");
+}
+
+#[test]
+fn the_input_order_never_changes_the_answer() {
+    let e = env();
+    // Same source, address, date and name: only the tagline tells them apart.
+    let mut a = homepage();
+    a.tagline = Some("first".into());
+    let mut b = a.clone();
+    b.tagline = Some("second".into());
+    let mut c = a.clone();
+    c.tagline = None;
+    let all = [a, b, c];
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let first = judge_in(&e, &all, &Known::default());
+    for order in orders {
+        let list: Vec<Candidate> = order.iter().map(|&i| all[i].clone()).collect();
+        assert_eq!(judge_in(&e, &list, &Known::default()), first, "{order:?}");
+    }
+}
+
+#[test]
+fn a_listed_query_is_decoded_before_it_is_compared() {
+    let e = env_with(
+        "",
+        "",
+        "",
+        "https://marketplace.visualstudio.com/items?itemName=%42ad.ext",
+        "",
+        "",
+    );
+    let listed = |url: &str| {
+        reasons(&e, &[listing("flathub", url)], &Known::default()).contains(&Reason::ThreatListed)
+    };
+    assert!(listed(
+        "https://marketplace.visualstudio.com/items?itemName=Bad.ext"
+    ));
+    assert!(listed(
+        "https://marketplace.visualstudio.com/items?itemName=bad.ext"
+    ));
+    assert!(!listed(
+        "https://marketplace.visualstudio.com/items?itemName=good.ext"
+    ));
+}
+
+#[test]
+fn one_reported_store_app_does_not_hold_the_others() {
+    let e = env_with(
+        "",
+        "",
+        "",
+        "https://play.google.com/store/apps/details?id=com.bad.app&hl=en",
+        "",
+        "",
+    );
+    let listed = |url: &str| {
+        reasons(&e, &[listing("hackernews", url)], &Known::default())
+            .contains(&Reason::ThreatListed)
+    };
+    assert!(listed(
+        "https://play.google.com/store/apps/details?id=com.bad.app"
+    ));
+    assert!(!listed(
+        "https://play.google.com/store/apps/details?id=com.good.app"
+    ));
+}
+
+#[test]
+fn a_listed_page_does_not_hold_a_page_whose_name_only_starts_the_same() {
+    let e = env_with(
+        "",
+        "",
+        "",
+        "https://sites.google.com/view/evil\nhttps://sites.google.com/view/evil-not/x",
+        "",
+        "",
+    );
+    let listed = |url: &str| {
+        reasons(&e, &[listing("hackernews", url)], &Known::default())
+            .contains(&Reason::ThreatListed)
+    };
+    assert!(listed("https://sites.google.com/view/evil/more"));
+    assert!(listed("https://sites.google.com/view/evil-not/x/y"));
+    assert!(!listed("https://sites.google.com/view/evil-nothing"));
+    let below = env_with(
+        "",
+        "",
+        "",
+        "https://sites.google.com/view/evil-not/x",
+        "",
+        "",
+    );
+    // A listed page below `/view/evil-not` is not below `/view/evil`: the name has to end at a slash.
+    let held =
+        |url: &str| !reasons(&below, &[listing("hackernews", url)], &Known::default()).is_empty();
+    assert!(held("https://sites.google.com/view/evil-not"));
+    assert!(!held("https://sites.google.com/view/evil"));
+    assert!(!held("https://sites.google.com/view/evil-no"));
+}
+
+#[test]
+fn a_takedown_of_a_host_covers_subdomains_of_any_depth() {
+    let e = env_with("", "evil.example", "", "", "", "");
+    for url in [
+        "https://a.evil.example/",
+        "https://a.b.evil.example/",
+        "https://a.b.c.evil.example/x",
+    ] {
+        assert_eq!(
+            reasons(&e, &[listing("hackernews", url)], &Known::default()),
+            set(&[Reason::Denied]),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn a_bait_phrase_is_found_when_an_earlier_match_is_inside_a_longer_word() {
+    let mut c = homepage();
+    c.tagline = Some("Firecracker crack".into());
+    assert_eq!(
+        reasons(&env(), &[c], &Known::default()),
+        set(&[Reason::LureText])
+    );
+}
+
+#[test]
+fn raw_files_with_a_dot_git_are_the_repo_on_both_sides() {
+    let e = env_with(
+        "",
+        "",
+        "",
+        "https://raw.githubusercontent.com/Evil/Kit3.git/main/x.sh\nhttps://github.com/evil/kit4.git/info",
+        "",
+        "",
+    );
+    assert_eq!(
+        reasons(&e, &[repo("evil/kit3")], &Known::default()),
+        set(&[Reason::ThreatListed])
+    );
+    assert_eq!(
+        reasons(&e, &[repo("evil/kit4")], &Known::default()),
+        set(&[Reason::ThreatListed])
+    );
+    let raw = listing(
+        "hackernews",
+        "https://raw.githubusercontent.com/evil/kit3.git/main",
+    );
+    assert!(reasons(&e, &[raw], &Known::default()).contains(&Reason::ThreatListed));
+}
+
 // --- what the schema accepts, whatever the input says --------------------------------------------------------------
 
 mod schema_fit {
@@ -2266,6 +2509,21 @@ mod schema_fit {
                     lookup: false,
                 },
             )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(200))]
+
+        #[test]
+        fn the_answer_does_not_depend_on_the_input_order(
+            (list, shuffled) in prop::collection::vec(one("https://good.example/app", false), 1..5)
+                .prop_flat_map(|list| (Just(list.clone()), Just(list).prop_shuffle())),
+            first_seen in date(),
+        ) {
+            let e = env();
+            let known = Known { first_seen, published: false };
+            prop_assert_eq!(judge_in(&e, &list, &known), judge_in(&e, &shuffled, &known));
+        }
     }
 
     proptest! {
