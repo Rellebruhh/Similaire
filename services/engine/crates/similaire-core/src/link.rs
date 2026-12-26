@@ -624,6 +624,32 @@ mod tests {
     }
 
     #[test]
+    fn an_owners_page_keeps_its_name_and_capitals_in_a_section_name_do_not_matter() {
+        // `.git` is the project's own suffix: on an owner's page it is part of the name.
+        assert_eq!(
+            ok("https://codeberg.org/Evil.git").key,
+            "codeberg.org/evil.git"
+        );
+        assert_eq!(ok("https://gitlab.com/Evil.git").key, "gitlab.com/evil.git");
+        assert_eq!(
+            ok("https://bitbucket.org/Evil.git/").key,
+            "bitbucket.org/evil.git"
+        );
+        assert_eq!(
+            ok("https://huggingface.co/Spaces/Evil/Drainer/tree/main").key,
+            "huggingface.co/spaces/evil/drainer"
+        );
+        assert_eq!(
+            ok("https://sourceforge.net/P/Kit/code").key,
+            "sourceforge.net/projects/kit"
+        );
+        assert_eq!(
+            ok("https://sourceforge.net/PROJECTS/Kit/files").key,
+            "sourceforge.net/projects/kit"
+        );
+    }
+
+    #[test]
     fn the_href_of_a_project_link_stays_as_written() {
         assert_eq!(
             ok("https://gitlab.com/Evil/Kit/-/tree/main").href,

@@ -1379,9 +1379,17 @@ fn one_hostile_listing_makes_no_app_vanish() {
     let mut junk = listing("peerpush", "ftp://nothing");
     junk.name = "junk".into();
     let mut candidates = today;
-    candidates.extend([hostile.clone(), junk.clone()]);
+    let mut baited = listing("homebrew", "https://baited.example");
+    baited.name = "Free keygen".into();
+    candidates.extend([hostile.clone(), junk.clone(), baited]);
     let out = go(run(candidates, previous));
     assert_eq!(out.entries.len(), 20);
+    assert_eq!(out.held.len(), 3);
+    assert_eq!(out.held[2].key.as_deref(), Some("baited.example"));
+    assert!(
+        out.held[0].key.is_none() && out.held[1].key.is_none(),
+        "listings without a key sort first"
+    );
     let bad: Vec<_> = out.held.iter().filter(|h| h.key.is_none()).collect();
     assert_eq!(bad.len(), 2);
     assert!(bad.iter().all(|h| names(&h.reasons) == [Reason::BadUrl]));
@@ -1827,6 +1835,12 @@ fn an_app_nobody_lists_any_more_leaves_quietly_when_nothing_is_wrong() {
     assert_eq!(out.left.len(), 1);
     assert!(out.left[0].reasons.is_empty());
     assert!(out.delisted.is_empty());
+    assert!(
+        out.held.is_empty(),
+        "it is not held, it is gone: {:?}",
+        out.held
+    );
+    assert!(out.waiting.contains_key("fine.example"));
 }
 
 #[test]
@@ -2528,4 +2542,284 @@ fn a_value_for_own_pages_must_be_lower_case_with_a_final_slash() {
         let err = with(bad).unwrap_err().to_string();
         assert!(err.contains("own_pages"), "{bad}: {err}");
     }
+}
+
+// --- fix round 1, ruling K: rules that no test noticed ------------------------------------------------------------------------
+
+#[test]
+fn a_silent_store_still_says_its_archive_flag_licence_homepage_and_points() {
+    let mut before = stored(
+        "github.com/o/r",
+        &[("homebrew", "https://homebrew.example/r")],
+    );
+    before.url = "https://home.example/".into();
+    before.signals.archived = true;
+    before.signals.hn_points = Some(300);
+    // The record of the repo says MIT. The stored licence is the store's word and leads.
+    before.license = Some("Apache-2.0".into());
+    let out = go(run(vec![lookup("o/r")], vec![before]));
+    let e = entry(&out, "github.com/o/r");
+    assert!(e.signals.archived, "archived");
+    assert_eq!(e.signals.hn_points, Some(300), "points are kept");
+    assert_eq!(
+        e.url, "https://home.example/",
+        "the stored homepage speaks again"
+    );
+    assert_eq!(e.repo_url.as_deref(), Some("https://github.com/o/r"));
+    assert_eq!(e.license.as_deref(), Some("Apache-2.0"));
+}
+
+#[test]
+fn a_stored_number_does_not_beat_one_that_is_reported_today() {
+    let mut before = stored(
+        "good.example",
+        &[
+            ("flathub", "https://flathub.example/good"),
+            ("peerpush", "https://peerpush.example/good.example"),
+        ],
+    );
+    before.signals.users = Some(1000);
+    let mut page = listing("peerpush", "https://good.example");
+    page.users = Some(50);
+    let out = go(run(vec![page], vec![before]));
+    assert_eq!(entry(&out, "good.example").signals.users, Some(50));
+}
+
+#[test]
+fn an_entry_that_was_uncategorized_is_categorized_again() {
+    let mut before = stored_from("good.example", "flathub");
+    before.categories = vec!["uncategorized".into()];
+    before.tags = vec!["note-taking".into()];
+    let out = go(run(vec![], vec![before]));
+    assert_eq!(
+        entry(&out, "good.example").categories,
+        ["notes-and-knowledge"]
+    );
+}
+
+#[test]
+fn the_repo_record_is_never_a_stand_in() {
+    // The repo is gone. Hacker News is silent. Only the source that really lists the app counts as holding it.
+    let (mut previous, today) = fillers("homebrew", 20, 20);
+    previous.push(stored(
+        "github.com/o/r",
+        &[
+            ("github", "https://github.com/o/r"),
+            ("hackernews", "https://news.example/item?id=1"),
+        ],
+    ));
+    let lists = Lists {
+        gone_keys: "github.com/o/r",
+        ..Lists::default()
+    };
+    let out = go_with(run(today, previous), &policy(), &lists).unwrap();
+    assert_eq!(out.sources["hackernews"].held, 1);
+    assert_eq!(out.sources["github"].held, 0);
+    assert_eq!(out.sources["github"].published, 0);
+}
+
+#[test]
+fn products_of_one_repo_do_not_list_the_repo_as_a_source() {
+    let cask = |part: &str| Candidate {
+        url: None,
+        repo_url: Some("https://github.com/o/r".into()),
+        part: Some(part.into()),
+        ..listing("homebrew", "https://github.com/o/r")
+    };
+    // A real listing of the repo, not a lookup, stays one listing of the repo itself and none of its products.
+    let out = go(run(vec![record("o/r"), cask("tool")], vec![]));
+    let tool = entry(&out, "github.com/o/r#tool");
+    let kinds: Vec<&str> = tool.sources.iter().map(|s| s.kind.as_str()).collect();
+    assert_eq!(kinds, ["homebrew"]);
+    let repo = entry(&out, "github.com/o/r");
+    assert_eq!(repo.sources[0].kind, "github");
+}
+
+#[test]
+fn only_a_speakers_dead_homepage_is_remembered() {
+    let lists = Lists {
+        gone_hosts: "dead.example\nother-dead.example",
+        ..Lists::default()
+    };
+    // A stranger's page names a dead homepage for the repo. The repo's own record names a good one.
+    let mut his = listing("hackernews", "https://github.com/o/r");
+    his.url = Some("https://dead.example/".into());
+    his.repo_url = Some("https://github.com/o/r".into());
+    let out = go_with(run(vec![record("o/r"), his], vec![]), &policy(), &lists).unwrap();
+    assert!(out.delisted.is_empty(), "{:?}", lines_of(&out));
+    // The repo's own record names a dead one, and the app stays: only the host is remembered.
+    let mut mine = record("o/r");
+    mine.url = Some("https://other-dead.example/".into());
+    let out = go_with(run(vec![mine], vec![]), &policy(), &lists).unwrap();
+    assert_eq!(keys(&out), BTreeSet::from(["github.com/o/r"]));
+    assert_eq!(lines_of(&out), [("other-dead.example", Reason::Gone)]);
+}
+
+#[test]
+fn the_dead_homepage_of_a_held_app_is_remembered_too() {
+    let lists = Lists {
+        gone_hosts: "dead.example",
+        ..Lists::default()
+    };
+    let mut young = record("o/r");
+    young.created_at = Some(days_ago(3));
+    young.url = Some("https://dead.example/".into());
+    let out = go_with(run(vec![young], vec![]), &policy(), &lists).unwrap();
+    assert!(out.entries.is_empty());
+    assert_eq!(lines_of(&out), [("dead.example", Reason::Gone)]);
+}
+
+#[test]
+fn a_listed_app_that_is_also_gone_is_remembered_as_listed() {
+    let lists = Lists {
+        domains: "both.example",
+        gone_hosts: "both.example",
+        ..Lists::default()
+    };
+    let out = go_with(
+        run(vec![listing("homebrew", "https://both.example")], vec![]),
+        &policy(),
+        &lists,
+    )
+    .unwrap();
+    assert_eq!(lines_of(&out), [("both.example", Reason::ThreatListed)]);
+}
+
+#[test]
+fn bait_alone_is_no_flood_and_a_flood_keeps_what_the_source_lost() {
+    let mut bait = many("peerpush", 3001, false);
+    for c in &mut bait {
+        c.name = "Free keygen".into();
+    }
+    let out = go(run(bait, vec![]));
+    assert!(out.doubted.is_empty());
+    assert_eq!(out.held.len(), 3001);
+    // A complete source that lost 11 of 100 and also floods: one doubt that says both.
+    let (previous, mut today) = fillers("flathub", 100, 89);
+    today.extend(many("flathub", 3001, false));
+    let r = Run {
+        candidates: today,
+        previous,
+        answered: BTreeSet::from(["flathub".to_owned()]),
+        ..Run::default()
+    };
+    let out = go(r);
+    assert_eq!(
+        out.doubted,
+        vec![similaire_core::Doubt {
+            source: "flathub".into(),
+            missing: 11,
+            new: 3001
+        }]
+    );
+}
+
+#[test]
+fn a_page_that_is_listed_is_not_gone_whatever_gone_pages_says() {
+    let (previous, today) = fillers("peerpush", 20, 20);
+    let page = previous[0].sources[0].url.clone();
+    let r = Run {
+        candidates: today,
+        previous,
+        gone_pages: BTreeSet::from([page]),
+        ..Run::default()
+    };
+    let out = go(r);
+    assert_eq!(out.entries.len(), 20);
+    assert!(out.doubted.is_empty());
+}
+
+#[test]
+fn the_stop_names_the_smallest_unchecked_key() {
+    let previous = vec![
+        stored_from("github.com/o/zzz", "github"),
+        stored_from("github.com/o/aaa", "github"),
+    ];
+    let stop = go_with(run(vec![], previous), &policy(), &Lists::default()).unwrap_err();
+    assert_eq!(
+        stop,
+        Stop::NotRefreshed {
+            key: "github.com/o/aaa".into()
+        }
+    );
+}
+
+#[test]
+fn a_held_app_is_listed_under_its_most_trusted_page_and_in_order() {
+    let mut a = listing("peerpush", "https://b-app.example");
+    a.name = "Free keygen".into();
+    let mut b = listing("hackernews", "https://b-app.example");
+    b.name = "Free keygen".into();
+    let mut c = listing("peerpush", "https://a-app.example");
+    c.name = "Free keygen".into();
+    let out = go(run(vec![b.clone(), a.clone(), c.clone()], vec![]));
+    let held: Vec<(&str, &str)> = out
+        .held
+        .iter()
+        .map(|h| (h.key.as_deref().unwrap(), h.source_url.as_str()))
+        .collect();
+    assert_eq!(
+        held,
+        [
+            ("a-app.example", c.source_url.as_str()),
+            ("b-app.example", a.source_url.as_str()),
+        ]
+    );
+}
+
+#[test]
+fn a_lookup_is_not_a_held_listing() {
+    let mut young = lookup("o/r");
+    young.created_at = Some(days_ago(3));
+    let mut post = listing("hackernews", "https://github.com/o/r");
+    post.url = None;
+    post.repo_url = Some("https://github.com/o/r".into());
+    let out = go(run(vec![young, post], vec![]));
+    assert_eq!(out.sources["github"].held, 0);
+    assert_eq!(out.sources["hackernews"].held, 1);
+}
+
+#[test]
+fn a_record_that_names_a_stored_repo_speaks_for_all_of_it_today() {
+    // The repo's record is not a silent source: nothing of the stored entry is mixed in.
+    let mut before = stored_from("github.com/o/r", "github");
+    before.signals.last_activity_at = Some(days_ago(1));
+    before.signals.stars = Some(5000);
+    before.categories = vec!["games".into()];
+    let mut today = lookup("o/r");
+    today.last_activity_at = Some(days_ago(10));
+    today.stars = Some(120);
+    let out = go(run(vec![today], vec![before]));
+    let e = entry(&out, "github.com/o/r");
+    assert_eq!(e.signals.last_activity_at, Some(days_ago(10)));
+    assert_eq!(e.signals.stars, Some(120));
+    assert_ne!(e.categories, ["games"]);
+}
+
+#[test]
+fn an_app_whose_only_store_dropped_it_is_not_published_in_advance() {
+    // Open VSX is no reviewed store. The app is 5 days old, and a launch site names it without a date.
+    let (mut previous, mut today) = fillers("open-vsx", 30, 30);
+    let mut app = stored_from("good.example", "open-vsx");
+    app.first_seen_at = days_ago(5);
+    previous.push(app);
+    today.push(undated("peerpush", "https://good.example"));
+    let r = Run {
+        candidates: today,
+        previous,
+        answered: BTreeSet::from(["open-vsx".to_owned()]),
+        ..Run::default()
+    };
+    let out = go(r);
+    assert_eq!(names(held(&out, "good.example")), [Reason::TooNew]);
+    assert_eq!(out.waiting["good.example"].first_seen, days_ago(5));
+}
+
+#[test]
+fn a_stored_repo_that_only_deny_txt_refuses_needs_no_record() {
+    let p = policy_from(SOURCES, "", "github.com/o");
+    let (mut previous, today) = fillers("homebrew", 20, 20);
+    previous.push(stored_from("github.com/o/r", "github"));
+    let out = go_with(run(today, previous), &p, &Lists::default()).unwrap();
+    assert_eq!(lines_of(&out), [("github.com/o/r", Reason::Denied)]);
 }

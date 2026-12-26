@@ -538,6 +538,36 @@ mod tests {
     }
 
     #[test]
+    fn takedown_lines_cover_the_way_their_list_says() {
+        let shared: HashSet<String> = ["github.io".to_owned(), "github.com".to_owned()].into();
+        let line = |exact: bool, lines: &[&str]| {
+            let mut list = Takedowns::new(shared.clone(), exact);
+            for l in lines {
+                list.insert(l, None);
+            }
+            list
+        };
+        // A bare shared host never covers its subdomains, and a line on a shared host stays on its own address.
+        let strict = line(true, &["github.io", "github.com/o/r", "evil.example"]);
+        assert!(strict.covers("github.io"));
+        assert!(!strict.covers("x.github.io"));
+        assert!(!strict.covers("github.io/app"));
+        assert!(strict.covers("github.com/o/r"));
+        assert!(strict.covers("github.com/o/r#tool"));
+        assert!(!strict.covers("github.com/o/r/issues"));
+        assert!(!strict.covers("github.com/o/rr"));
+        // Anywhere else a line covers what is below it and every subdomain.
+        assert!(strict.covers("evil.example/a/b"));
+        assert!(strict.covers("x.evil.example"));
+        assert!(strict.covers("Evil.Example"));
+        assert!(!strict.covers("notevil.example"));
+        // deny.txt covers everything below, also on a shared host.
+        let loose = line(false, &["github.com/o"]);
+        assert!(loose.covers("github.com/o/r"));
+        assert!(!loose.covers("github.com/oo/r"));
+    }
+
+    #[test]
     fn an_unknown_limit_is_an_error() {
         let limits = LIMITS.replacen("{", "{ \"cooling_of_days\": 3,", 1);
         assert!(Policy::parse(&files(&limits, SOURCES, CATEGORIES)).is_err());

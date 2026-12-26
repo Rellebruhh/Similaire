@@ -451,6 +451,220 @@ fn a_bad_policy_file_is_an_error_naming_it() {
     refused(&world, &[], &["limits"], "zzleak");
 }
 
+// --- every input changes the result ------------------------------------------------------------------------------------------
+
+fn report(world: &World) -> Value {
+    serde_json::from_str(&world.read("out/report.json").unwrap()).unwrap()
+}
+
+fn catalog_keys(world: &World) -> Vec<String> {
+    json_lines(world, "out/catalog.ndjson")
+        .iter()
+        .map(|e| e["key"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn previous_delisted_keeps_an_app_down() {
+    let world = World::new();
+    world.write(
+        "work/previous/delisted.ndjson",
+        "{\"key\":\"alpha.example\",\"reason\":\"denied\",\"since\":\"2026-12-01T00:00:00Z\"}\n",
+    );
+    assert_eq!(code(&world.run(&[])), 0);
+    assert!(!catalog_keys(&world).contains(&"alpha.example".to_owned()));
+    let delisted = json_lines(&world, "out/delisted.ndjson");
+    assert_eq!(
+        delisted,
+        [
+            serde_json::json!({"key":"alpha.example","reason":"denied","since":"2026-12-01T00:00:00Z"})
+        ]
+    );
+    assert_eq!(
+        report(&world)["left_apps"][0]["reasons"],
+        serde_json::json!(["delisted"])
+    );
+}
+
+#[test]
+fn the_waiting_list_of_the_last_run_lets_an_app_out_after_its_wait() {
+    let world = World::new();
+    world.write(
+        "work/state/waiting.ndjson",
+        "{\"key\":\"young.example\",\"first_seen\":\"2026-11-01T00:00:00Z\",\"last_seen\":\"2026-12-24T00:00:00Z\"}\n",
+    );
+    assert_eq!(code(&world.run(&[])), 0);
+    assert!(catalog_keys(&world).contains(&"young.example".to_owned()));
+    assert_eq!(world.read("work/state/waiting.ndjson").unwrap(), "");
+    assert_eq!(report(&world)["waiting_state_missing"], false);
+}
+
+#[test]
+fn gone_keys_and_gone_hosts_take_apps_down_and_are_remembered() {
+    let world = World::new();
+    world.write(
+        "work/previous/catalog.ndjson",
+        &lines(&{
+            let mut all: Vec<String> = (0..8)
+                .map(|i| stored(&format!("filler{i}.example")))
+                .collect();
+            all.extend([stored("alpha.example"), stored("github.com/o/gone")]);
+            all
+        }),
+    );
+    world.write("work/gone_keys.txt", "github.com/o/gone\n");
+    world.write("work/gone_hosts.txt", "dead.example\n");
+    let mut file = world.read("work/candidates.ndjson").unwrap();
+    file.push_str(&format!(
+        "{}\n",
+        candidate("homebrew", "https://dead.example/app", "Dead", true)
+    ));
+    world.write("work/candidates.ndjson", &file);
+    assert_eq!(code(&world.run(&[])), 0);
+    let keys = catalog_keys(&world);
+    assert!(
+        !keys.contains(&"dead.example/app".to_owned())
+            && !keys.contains(&"github.com/o/gone".to_owned())
+    );
+    let lines: Vec<String> = json_lines(&world, "out/delisted.ndjson")
+        .iter()
+        .map(|d| {
+            format!(
+                "{} {}",
+                d["key"].as_str().unwrap(),
+                d["reason"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(lines, ["dead.example gone", "github.com/o/gone gone"]);
+    // Without the file the repo has no record today, and the run stops.
+    world.write("work/gone_keys.txt", "");
+    assert_eq!(code(&world.run(&[])), 3);
+}
+
+#[test]
+fn a_listed_address_holds_an_app_whose_host_is_not_listed() {
+    let world = World::new();
+    world.write("work/threats/urls.txt", "https://file.example/setup\n");
+    let mut file = world.read("work/candidates.ndjson").unwrap();
+    file.push_str(&format!(
+        "{}\n",
+        candidate("homebrew", "https://file.example/", "File", true)
+    ));
+    world.write("work/candidates.ndjson", &file);
+    assert_eq!(code(&world.run(&[])), 0);
+    assert!(!catalog_keys(&world).contains(&"file.example".to_owned()));
+    assert_eq!(report(&world)["reasons"]["threat_listed"], 1);
+}
+
+#[test]
+fn the_policy_files_change_the_result() {
+    // deny.txt takes an app down, and a dated allow.txt line lets a young one out.
+    let world = World::new();
+    world.write("policy/deny.txt", "gamma.example\n");
+    world.write("policy/allow.txt", "young.example 2026-12-25\n");
+    assert_eq!(code(&world.run(&[])), 0);
+    let keys = catalog_keys(&world);
+    assert!(!keys.contains(&"gamma.example".to_owned()));
+    assert!(keys.contains(&"young.example".to_owned()));
+    // A licence is open source only when the policy says so.
+    let world = World::new();
+    let mut file = world.read("work/candidates.ndjson").unwrap();
+    file.push_str(&format!(
+        "{}\n",
+        candidate("homebrew", "https://lic.example", "Lic", true)
+            .replace("\"license\":null", "\"license\":\"Freeware\"")
+    ));
+    world.write("work/candidates.ndjson", &file);
+    assert_eq!(code(&world.run(&[])), 0);
+    let lic = json_lines(&world, "out/catalog.ndjson")
+        .into_iter()
+        .find(|e| e["key"] == "lic.example")
+        .unwrap();
+    assert_eq!(lic["license"], Value::Null);
+    assert_eq!(lic["open_source"], Value::Null);
+}
+
+#[test]
+fn a_failed_write_leaves_the_old_files_alone() {
+    let world = World::new();
+    world.write("out/catalog.ndjson", "old catalog\n");
+    // The temporary name of the report is taken by a folder, so the report can't be written at all.
+    fs::create_dir_all(world.path("out/report.json.tmp")).unwrap();
+    let output = world.run(&[]);
+    assert_eq!(code(&output), 1);
+    assert_eq!(world.read("out/catalog.ndjson").unwrap(), "old catalog\n");
+    assert!(world.read("work/state/waiting.ndjson").is_none());
+}
+
+#[test]
+fn an_app_twice_in_the_waiting_list_is_an_error() {
+    let world = World::new();
+    let line = "{\"key\":\"young.example\",\"first_seen\":\"2026-11-01T00:00:00Z\",\"last_seen\":\"2026-12-24T00:00:00Z\"}\n";
+    world.write("work/state/waiting.ndjson", &format!("{line}{line}"));
+    let output = world.run(&[]);
+    assert_eq!(code(&output), 2);
+    assert!(text(&output.stderr).contains("state/waiting.ndjson, line 2"));
+}
+
+#[test]
+fn a_takedown_twice_in_the_last_takedowns_is_an_error() {
+    let world = World::new();
+    let line =
+        "{\"key\":\"alpha.example\",\"reason\":\"denied\",\"since\":\"2026-12-01T00:00:00Z\"}\n";
+    world.write("work/previous/delisted.ndjson", &format!("{line}{line}"));
+    let output = world.run(&[]);
+    assert_eq!(code(&output), 2);
+    assert!(text(&output.stderr).contains("previous/delisted.ndjson, line 2"));
+}
+
+#[test]
+fn the_first_run_may_lack_the_last_takedowns_alone() {
+    let world = World::new();
+    world.remove("work/previous/delisted.ndjson");
+    assert_eq!(code(&world.run(&["--bootstrap"])), 0);
+    assert_eq!(
+        code(&world.run(&[])),
+        2,
+        "without --bootstrap it is an error"
+    );
+}
+
+#[test]
+fn a_date_with_fractions_is_written_in_whole_seconds() {
+    let world = World::new();
+    let output = Command::new(env!("CARGO_BIN_EXE_similaire-gate"))
+        .args(["--policy", world.path("policy").to_str().unwrap()])
+        .args(["--work", world.path("work").to_str().unwrap()])
+        .args(["--out", world.path("out").to_str().unwrap()])
+        .args(["--now", "2026-12-25T10:00:00.789Z"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&output), 0, "{}", text(&output.stderr));
+    assert_eq!(report(&world)["now"], "2026-12-25T10:00:00Z");
+    let waiting = json_lines(&world, "work/state/waiting.ndjson");
+    assert_eq!(waiting[0]["first_seen"], "2026-12-25T10:00:00Z");
+}
+
+#[test]
+fn skipped_sources_are_sorted_in_the_report() {
+    let world = World::new();
+    world.write(
+        "work/skipped.json",
+        r#"[{"source":"wikidata","reason":"b"},{"source":"flathub","reason":"z"},{"source":"flathub","reason":"a"}]"#,
+    );
+    assert_eq!(code(&world.run(&[])), 0);
+    let skipped = report(&world)["skipped"].clone();
+    assert_eq!(
+        skipped,
+        serde_json::json!([
+            {"source":"flathub","reason":"a"},
+            {"source":"flathub","reason":"z"},
+            {"source":"wikidata","reason":"b"}
+        ])
+    );
+}
+
 // --- a stop writes nothing ----------------------------------------------------------------------------------------------
 
 #[test]
