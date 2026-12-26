@@ -3479,3 +3479,92 @@ fn a_line_of_ignored_pages_that_is_no_https_address_is_an_error_with_file_and_li
     }
     assert!(policy_ignoring("# only a comment\n\n").is_ok());
 }
+
+// --- fix round 3: only a takedown that was cleared is renewed ----------------------------------------------------------------
+
+#[test]
+fn a_dead_shared_platform_for_one_day_takes_nobody_down_for_good() {
+    let apps = [
+        "sites.google.com/view/a",
+        "sites.google.com/view/b",
+        "github.io/app",
+    ];
+    let (fill, today) = fillers("homebrew", 100, 100);
+    let listed = || {
+        let mut list = today.clone();
+        list.extend(
+            apps.iter()
+                .map(|a| listing("homebrew", &format!("https://{a}"))),
+        );
+        list
+    };
+    let (p, dead) = (
+        policy(),
+        Lists {
+            gone_hosts: "sites.google.com\ngithub.io\n",
+            ..Lists::default()
+        },
+    );
+    let mut previous = fill;
+    previous.extend(apps.iter().map(|a| stored_from(a, "homebrew")));
+    let d0 = at(run(listed(), previous), &p, &Lists::default(), 0);
+    assert!(apps.iter().all(|a| keys(&d0).contains(a)));
+    // One failed lookup of the platforms: the apps are held for the day, and nothing is remembered.
+    let d1 = at(next(d0, listed()), &p, &dead, 1);
+    assert!(apps.iter().all(|a| !keys(&d1).contains(a)));
+    assert!(d1.delisted.is_empty(), "{:?}", d1.delisted);
+    // The hosts resolve again.
+    let d2 = at(next(d1, listed()), &p, &Lists::default(), 2);
+    assert!(apps.iter().all(|a| keys(&d2).contains(a)));
+}
+
+#[test]
+fn a_homepage_on_a_dead_shared_platform_is_not_remembered_and_comes_back() {
+    let repo = || {
+        let mut r = record("o/r");
+        r.url = Some("https://sites.google.com/view/home".into());
+        vec![r]
+    };
+    let url = |o: &Outcome| entry(o, "github.com/o/r").url.clone();
+    let p = policy();
+    let dead = Lists {
+        gone_hosts: "sites.google.com\n",
+        ..Lists::default()
+    };
+    let d0 = at(run(repo(), vec![]), &p, &Lists::default(), 0);
+    assert_eq!(url(&d0), "https://sites.google.com/view/home");
+    let d1 = at(next(d0, repo()), &p, &dead, 1);
+    assert_eq!(url(&d1), "https://github.com/o/r");
+    assert!(d1.delisted.is_empty());
+    let d2 = at(next(d1, repo()), &p, &Lists::default(), 2);
+    assert_eq!(url(&d2), "https://sites.google.com/view/home");
+}
+
+#[test]
+fn a_takedown_for_another_reason_on_a_shared_platform_is_written_on_the_first_day() {
+    let (fill, today) = steady();
+    let mut previous = fill;
+    previous.push(stored_from("sites.google.com/view/a", "homebrew"));
+    let mut candidates = today;
+    candidates.push(listing("homebrew", "https://sites.google.com/view/a"));
+    let listed = Lists {
+        urls: "https://sites.google.com/view/a/setup\n",
+        ..Lists::default()
+    };
+    let out = go_with(
+        run(candidates.clone(), previous.clone()),
+        &policy(),
+        &listed,
+    )
+    .unwrap();
+    assert_eq!(
+        lines_of(&out),
+        [("sites.google.com/view/a", Reason::ThreatListed)]
+    );
+    let p = policy_from(SOURCES, "", "sites.google.com/view/a\n");
+    let out = go_with(run(candidates, previous), &p, &Lists::default()).unwrap();
+    assert_eq!(
+        lines_of(&out),
+        [("sites.google.com/view/a", Reason::Denied)]
+    );
+}

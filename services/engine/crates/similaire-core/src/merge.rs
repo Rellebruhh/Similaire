@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::gate::{Judged, Known, Reason, candidate_key, entry_id, is_held_down, judge};
+use crate::gate::{Judged, Known, Reason, candidate_key, entry_id, judge};
 use crate::link::parse_link;
 use crate::policy::Policy;
 use crate::record::{Candidate, Entry, SourceRef, whole_seconds};
@@ -721,11 +721,15 @@ impl Remembering<'_> {
         );
     }
 
-    /// A takedown today of something the last catalog used counts anew when `allow.txt` has cleared every line that
-    /// covers `used`. A maintainer's day only clears what they could have seen, and an older line that still covers the
-    /// address must not hide today's takedown from them.
+    /// A takedown today of something the last catalog used counts anew when a line covers `used` and `allow.txt` has
+    /// cleared it. A maintainer's day only clears what they could have seen, and an older line that still covers the
+    /// address must not hide today's takedown from them. Where no line covers it, `remember` decided: a dead shared
+    /// platform is deliberately not remembered, and nothing is written here either.
     fn renew(&mut self, address: &str, used: &str, reason: Reason, threats: &mut Threats) {
-        if !self.is_platform(address) && !is_held_down(used, self.policy, threats) {
+        let cleared = threats
+            .delisted_since(used)
+            .is_some_and(|since| self.policy.clears_takedown(used, since));
+        if cleared && !self.is_platform(address) {
             self.write(address, reason, threats);
         }
     }
