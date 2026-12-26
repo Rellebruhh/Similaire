@@ -1,0 +1,35 @@
+{
+ "data": {
+  "rateLimit": {
+   "cost": 1,
+   "remaining": 4970,
+   "resetAt": "2026-12-26T12:43:24Z"
+  },
+  "r0": {
+   "nameWithOwner": "jestjs/jest",
+   "isDisabled": false,
+   "isPrivate": false
+  },
+  "r1": null,
+  "r2": {
+   "nameWithOwner": "torvalds/linux",
+   "isDisabled": false,
+   "isPrivate": false
+  }
+ },
+ "errors": [
+  {
+   "type": "NOT_FOUND",
+   "path": [
+    "r1"
+   ],
+   "locations": [
+    {
+     "line": 4,
+     "column": 3
+    }
+   ],
+   "message": "Could not resolve to a Repository with the name 'nobody-xyz-123/nothing-here'."
+  }
+ ]
+}
