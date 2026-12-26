@@ -816,17 +816,17 @@ func TestLookupSkipsKeysItCannotAsk(t *testing.T) {
 	}
 }
 
-func TestLookupAsks100ReposPerQuery(t *testing.T) {
+func TestLookupAsks50ReposPerQuery(t *testing.T) {
 	s := &lookupServer{repos: map[string]any{}}
 	var keys []string
-	for i := 0; i < 250; i++ {
+	for i := 0; i < 120; i++ {
 		k := fmt.Sprintf("o/r%03d", i)
 		keys = append(keys, "github.com/"+k)
 		s.repos[k] = ghRepo(k)
 	}
 	g := newGH(t, s.answer)
 	found, gone, _, err := runLookup(t, g, keys...)
-	if err != nil || len(found) != 250 || len(gone) != 0 {
+	if err != nil || len(found) != 120 || len(gone) != 0 {
 		t.Fatalf("%v %d %d", err, len(found), len(gone))
 	}
 	if g.count() != 3 {
@@ -845,7 +845,7 @@ func TestLookupAsks100ReposPerQuery(t *testing.T) {
 			t.Errorf("the query text holds data")
 		}
 	}
-	if !reflect.DeepEqual(sizes, []int{100, 100, 50}) {
+	if !reflect.DeepEqual(sizes, []int{50, 50, 20}) {
 		t.Errorf("sizes %v", sizes)
 	}
 }
@@ -899,7 +899,7 @@ func TestLookupWaitsForTheRateLimit(t *testing.T) {
 	var reset time.Time
 	s := &lookupServer{repos: map[string]any{}}
 	var keys []string
-	for i := 0; i < 150; i++ {
+	for i := 0; i < 100; i++ {
 		k := fmt.Sprintf("o/r%03d", i)
 		keys = append(keys, "github.com/"+k)
 		s.repos[k] = ghRepo(k)
@@ -914,7 +914,7 @@ func TestLookupWaitsForTheRateLimit(t *testing.T) {
 	}
 	reset = g.clock.Now().Add(9 * time.Minute)
 	found, _, _, err := runLookup(t, g, keys...)
-	if err != nil || len(found) != 150 || g.clock.Now().Before(reset) || g.count() != 2 {
+	if err != nil || len(found) != 100 || g.clock.Now().Before(reset) || g.count() != 2 {
 		t.Errorf("%v %d %v", err, len(found), g.clock.Now())
 	}
 }
@@ -1024,5 +1024,243 @@ func TestLookupRealAnswer(t *testing.T) {
 		!reflect.DeepEqual(gone, []string{"github.com/facebook/jest", "github.com/nobody-xyz-123/nothing-here"}) ||
 		renamed["github.com/facebook/jest"] != "https://github.com/jestjs/jest" {
 		t.Errorf("%v %v %v", urls, gone, renamed)
+	}
+}
+
+// ---- ruling 19: smaller queries when GitHub is slow ----
+
+// slowAbove answers like lookupServer, but only for up to limit repos in a query. A larger one takes too long.
+func slowAbove(limit int, how ghAnswer, s *lookupServer) func(i int, r ghReq) ghAnswer {
+	return func(i int, r ghReq) ghAnswer {
+		if askedRepos(r) > limit {
+			return how
+		}
+		return s.answer(i, r)
+	}
+}
+
+func askedRepos(r ghReq) int {
+	n := 0
+	for k := range r.Variables {
+		if strings.HasPrefix(k, "o") {
+			n++
+		}
+	}
+	return n
+}
+
+// mixedRepos has live, deleted and renamed repos, so that a lost or doubled half shows.
+func mixedRepos(n int) (*lookupServer, []string) {
+	s := &lookupServer{repos: map[string]any{}}
+	var keys []string
+	for i := 0; i < n; i++ {
+		k := fmt.Sprintf("o/r%03d", i)
+		keys = append(keys, "github.com/"+k)
+		switch i % 7 {
+		case 3: // deleted
+		case 5: // renamed
+			s.repos[k] = ghRepo(fmt.Sprintf("n/moved%03d", i))
+		default:
+			s.repos[k] = ghRepo(k)
+		}
+	}
+	return s, keys
+}
+
+var tooSlow = map[string]ghAnswer{
+	"502":     {status: 502},
+	"503":     {status: 503},
+	"504":     {status: 504},
+	"no data": {body: map[string]any{"errors": []any{map[string]any{"message": "Something went wrong while executing your query. This may be the result of a timeout."}}}},
+	"null":    {body: map[string]any{"data": nil}},
+}
+
+func TestLookupAsksAgainInHalvesWhenGitHubIsTooSlow(t *testing.T) {
+	s, keys := mixedRepos(130)
+	whole := newGH(t, s.answer)
+	wantFound, wantGone, wantRenamed, err := runLookup(t, whole, keys...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := json.Marshal([]any{wantFound, wantGone, wantRenamed})
+	if len(wantFound) != 130-19 || len(wantGone) != 19+18 {
+		t.Fatalf("the table is not what the test thinks: %d found, %d gone", len(wantFound), len(wantGone))
+	}
+	for name, how := range tooSlow {
+		for _, limit := range []int{40, 20, 7, 5, 1} {
+			if limit < 5 && name != "504" {
+				continue
+			}
+			g := newGH(t, slowAbove(limit, how, s))
+			found, gone, renamed, err := runLookup(t, g, keys...)
+			if limit < 5 {
+				// a query of 5 or fewer that fails is the end: this is the next test's business
+				continue
+			}
+			if err != nil {
+				t.Fatalf("%s, up to %d: %v", name, limit, err)
+			}
+			got, _ := json.Marshal([]any{found, gone, renamed})
+			if string(got) != string(want) {
+				t.Errorf("%s, up to %d: the result depends on the splitting", name, limit)
+			}
+			for _, r := range g.reqs {
+				if askedRepos(r) > 50 {
+					t.Errorf("%s, up to %d: a query for %d repos", name, limit, askedRepos(r))
+				}
+			}
+		}
+	}
+}
+
+func TestLookupSplittingNeverAsksForARepoTwiceInTheEnd(t *testing.T) {
+	s, keys := mixedRepos(100)
+	answered := map[string]int{} // how often a repo was in a query that GitHub answered
+	g := newGH(t, nil)
+	inner := slowAbove(13, tooSlow["504"], s)
+	g.answer = func(i int, r ghReq) ghAnswer {
+		a := inner(i, r)
+		if a.status == 0 {
+			for k, v := range r.Variables {
+				if strings.HasPrefix(k, "o") {
+					answered[fmt.Sprint(v)+"/"+fmt.Sprint(r.Variables["n"+k[1:]])]++
+				}
+			}
+		}
+		return a
+	}
+	found, gone, _, err := runLookup(t, g, keys...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answered) != 100 {
+		t.Errorf("%d repos were answered", len(answered))
+	}
+	for k, n := range answered {
+		if n != 1 {
+			t.Errorf("%s was in %d answered queries", k, n)
+		}
+	}
+	seen := map[string]bool{}
+	for _, c := range found {
+		if seen[*c.RepoURL] {
+			t.Errorf("%s is in found twice", *c.RepoURL)
+		}
+		seen[*c.RepoURL] = true
+	}
+	for i := 1; i < len(gone); i++ {
+		if gone[i-1] >= gone[i] {
+			t.Errorf("gone is not sorted and unique: %v", gone)
+			break
+		}
+	}
+}
+
+func TestLookupSplitsOneAfterTheOther(t *testing.T) {
+	s, keys := mixedRepos(50)
+	g := newGH(t, slowAbove(10, tooSlow["504"], s))
+	if _, _, _, err := runLookup(t, g, keys...); err != nil {
+		t.Fatal(err)
+	}
+	// 50 fails (3 tries), then 25 (3 tries), then 12 and 13 (3 tries each), then 6, 6, 6, 7 ... in order: the first
+	// answered query is the first half of the first half of the first half, and the keys of the queries follow on
+	// each other without a gap or an overlap.
+	var asked []string
+	for _, r := range g.reqs {
+		if askedRepos(r) <= 10 {
+			for i := 0; i < askedRepos(r); i++ {
+				asked = append(asked, fmt.Sprint(r.Variables[fmt.Sprintf("o%d", i)])+"/"+fmt.Sprint(r.Variables[fmt.Sprintf("n%d", i)]))
+			}
+		}
+	}
+	var want []string
+	for _, k := range keys {
+		want = append(want, strings.TrimPrefix(k, "github.com/"))
+	}
+	if !reflect.DeepEqual(asked, want) {
+		t.Errorf("the queries that were answered did not follow each other:\n%v", asked)
+	}
+}
+
+func TestLookupFailsWhenGitHubNeverAnswers(t *testing.T) {
+	for name, how := range tooSlow {
+		s, keys := mixedRepos(60)
+		g := newGH(t, slowAbove(0, how, s))
+		found, gone, renamed, err := runLookup(t, g, keys...)
+		if err == nil {
+			t.Fatalf("%s: no error", name)
+		}
+		if found != nil || gone != nil || renamed != nil {
+			t.Errorf("%s: the answer of a failed call must be empty: %v %v %v", name, found, gone, renamed)
+		}
+		smallest, largest := 1000, 0
+		for _, r := range g.reqs {
+			smallest, largest = min(smallest, askedRepos(r)), max(largest, askedRepos(r))
+		}
+		if largest != 50 || smallest > 5 || smallest < 3 {
+			t.Errorf("%s: queries from %d down to %d repos", name, largest, smallest)
+		}
+		if strings.Contains(err.Error(), "o/r0") || strings.Contains(err.Error(), testToken) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	s, keys := mixedRepos(60)
+	g := newGH(t, slowAbove(0, tooSlow["504"], s))
+	_, _, _, err := runLookup(t, g, keys...)
+	var se *safehttp.StatusError
+	if !errors.As(err, &se) || se.Code != 504 {
+		t.Errorf("the reason is lost: %v", err)
+	}
+}
+
+func TestLookupDoesNotSplitFiveRepos(t *testing.T) {
+	s, keys := mixedRepos(5)
+	g := newGH(t, slowAbove(4, tooSlow["504"], s))
+	if _, gone, _, err := runLookup(t, g, keys...); err == nil || gone != nil {
+		t.Errorf("%v %v", gone, err)
+	}
+	for _, r := range g.reqs {
+		if askedRepos(r) != 5 {
+			t.Errorf("a query for %d repos: five are not split", askedRepos(r))
+		}
+	}
+	// six are split, into two of three
+	s, keys = mixedRepos(6)
+	g = newGH(t, slowAbove(5, tooSlow["504"], s))
+	if _, _, _, err := runLookup(t, g, keys...); err != nil {
+		t.Errorf("six repos that answer in halves: %v", err)
+	}
+}
+
+func TestLookupErrorOfOneAliasIsNotAnExcuseToSplit(t *testing.T) {
+	for _, typ := range []string{"SERVICE_UNAVAILABLE", "INTERNAL", "FORBIDDEN-ISH"} {
+		s, keys := mixedRepos(40)
+		s.errs = map[string]string{"o/r001": typ}
+		g := newGH(t, s.answer)
+		_, gone, _, err := runLookup(t, g, keys...)
+		if err == nil || gone != nil || g.count() != 1 {
+			t.Errorf("%s: %v %v %d requests", typ, gone, err, g.count())
+		}
+	}
+	// the same for an error that names no alias, when there is data
+	g := newGH(t, func(i int, r ghReq) ghAnswer {
+		a := (&lookupServer{}).answer(i, r)
+		a.body.(map[string]any)["errors"] = []any{map[string]any{"type": "SERVICE_UNAVAILABLE"}}
+		return a
+	})
+	s, keys := mixedRepos(40)
+	_ = s
+	if _, gone, _, err := runLookup(t, g, keys...); err == nil || gone != nil || g.count() != 1 {
+		t.Errorf("%v %v %d", gone, err, g.count())
+	}
+}
+
+func TestLookupSplitsInTheMiddleOfALongLookup(t *testing.T) {
+	// one slow query among several must not change what the others give
+	s, keys := mixedRepos(100)
+	g := newGH(t, slowAbove(30, tooSlow["504"], s))
+	found, _, _, err := runLookup(t, g, keys...)
+	if err != nil || len(found) != 100-14 {
+		t.Errorf("%v %d", err, len(found))
 	}
 }

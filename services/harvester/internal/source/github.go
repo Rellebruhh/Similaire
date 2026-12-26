@@ -18,10 +18,13 @@ const (
 	githubSource  = "github"
 	githubGraphQL = "https://api.github.com/graphql"
 	ghMaxBytes    = 16 << 20
-	// ghChunk is how many repos one lookup asks for.
-	ghChunk = 100
+	// ghChunk is how many repos one lookup asks for. A query for 100 took 8.5 to 9.2 seconds and GitHub gives up after
+	// 10, so a slow day would stop the run.
+	ghChunk = 50
+	// ghSmallest is where a query that GitHub does not answer in time is no longer split: it fails the lookup.
+	ghSmallest = 5
 	// ghLowPoints is where the job waits for the reset: GitHub gives 1,000 points an hour, the search costs about 230
-	// and a lookup of 100 repos costs 1.
+	// and a lookup of 50 repos costs 1.
 	ghLowPoints = 50
 	// ghAgain is how many times a request is asked again when GitHub says to slow down.
 	ghAgain = 5
@@ -350,8 +353,8 @@ var keyPattern = regexp.MustCompile(`^github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38}
 
 type lookupKey struct{ key, owner, name string }
 
-// GitHubLookup asks GitHub about repos by their keys (github.com/owner/repo), 100 to a query, and says what it found
-// and what is gone.
+// GitHubLookup asks GitHub about repos by their keys (github.com/owner/repo), 50 to a query, one query after the other, and says what it
+// found and what is gone.
 //
 // A key is gone when GitHub says NOT_FOUND (deleted, private and blocked repos and impossible names all do), when the
 // repo is disabled or private, or when it has another name now. In the last case the old key is also in renamed, which
@@ -363,6 +366,11 @@ type lookupKey struct{ key, owner, name string }
 // tries: it is left out of found and gone, so one strange repo cannot stop the job. Keys that are not
 // github.com/owner/repo are not asked and not returned. Errors name no repo: they give the number of repos, the type of
 // the error and the id of the repo (contract.ID of its key).
+//
+// When GitHub does not answer a query in time (502, 503 or 504 after the tries of safehttp, or an answer without
+// data), the same repos are asked again in two halves, and again in halves of those, down to 5 repos. Only a query of at
+// most 5 repos that fails too fails the lookup. The halves follow each other in order, so the result is the same
+// however it was split. An error of one alias is no sign of slowness and is not split.
 func GitHubLookup(ctx context.Context, c *safehttp.Client, token string, keys []string) (found []Candidate, gone []string, renamed map[string]string, err error) {
 	if token == "" {
 		return nil, nil, nil, errors.New("github lookup: there is no token")
@@ -420,8 +428,37 @@ type lookupResult struct {
 	record    *ghRecord
 }
 
-// lookupChunk asks for up to 100 repos with one query. total is the number of repos of the whole call, for the errors.
+// lookupChunk asks for the repos of chunk, in halves when GitHub is too slow for all of them. total is the number of
+// repos of the whole call, for the errors.
 func (g *ghClient) lookupChunk(ctx context.Context, chunk []lookupKey, total int) ([]lookupResult, error) {
+	out, slow, err := g.queryChunk(ctx, chunk, total)
+	if err == nil {
+		return out, nil
+	}
+	if !slow || len(chunk) <= ghSmallest {
+		return nil, err
+	}
+	half := len(chunk) / 2
+	first, err := g.lookupChunk(ctx, chunk[:half], total)
+	if err != nil {
+		return nil, err
+	}
+	second, err := g.lookupChunk(ctx, chunk[half:], total)
+	if err != nil {
+		return nil, err
+	}
+	return append(first, second...), nil
+}
+
+// timedOut says whether an error is GitHub giving up on a query.
+func timedOut(err error) bool {
+	var se *safehttp.StatusError
+	return errors.As(err, &se) && (se.Code == 502 || se.Code == 503 || se.Code == 504)
+}
+
+// queryChunk asks for the repos of chunk with one query. slow says that the error means the query was too much for
+// GitHub, so that asking for fewer repos may work.
+func (g *ghClient) queryChunk(ctx context.Context, chunk []lookupKey, total int) (results []lookupResult, slow bool, err error) {
 	var q strings.Builder
 	vars := make(map[string]any, 2*len(chunk))
 	var decl, body []string
@@ -457,13 +494,21 @@ func (g *ghClient) lookupChunk(ctx context.Context, chunk []lookupKey, total int
 	for try := 0; try < ghForbiddenTries; try++ {
 		if try > 0 {
 			if err := g.c.Sleep(ctx, time.Second<<(2*(try-1))); err != nil { // 1 s, then 4 s
-				return nil, fmt.Errorf("github lookup: %w", err)
+				return nil, false, fmt.Errorf("github lookup: %w", err)
 			}
 		}
 		var errs []ghError
 		var err error
 		if data, errs, err = g.do(ctx, q.String(), vars); err != nil {
-			return nil, err
+			return nil, timedOut(err), err
+		}
+		if len(data) == 0 {
+			// GitHub answered, but with nothing in it: its way of saying that the query took too long.
+			what := "the answer has no data"
+			if len(errs) > 0 {
+				what += ", the first error is of type " + errs[0].Type
+			}
+			return nil, true, fail(what, nil)
 		}
 		forbidden, notFound = map[string]bool{}, map[string]bool{}
 		for _, e := range errs {
@@ -474,7 +519,7 @@ func (g *ghClient) lookupChunk(ctx context.Context, chunk []lookupKey, total int
 			case e.Type == "FORBIDDEN" && k != nil:
 				forbidden[e.Alias] = true
 			default:
-				return nil, fail("error type "+e.Type, k)
+				return nil, false, fail("error type "+e.Type, k)
 			}
 		}
 		if len(forbidden) == 0 {
@@ -495,15 +540,15 @@ func (g *ghClient) lookupChunk(ctx context.Context, chunk []lookupKey, total int
 		}
 		raw, present := data[a]
 		if !present || string(raw) == "null" {
-			return nil, fail("the answer has nothing for it and no error", &k)
+			return nil, false, fail("the answer has nothing for it and no error", &k)
 		}
 		var rec ghRecord
 		if json.Unmarshal(raw, &rec) != nil {
-			return nil, fail("the answer for it cannot be read", &k)
+			return nil, false, fail("the answer for it cannot be read", &k)
 		}
 		owner, name, ok := rec.split()
 		if !ok {
-			return nil, fail("the answer for it cannot be read", &k)
+			return nil, false, fail("the answer for it cannot be read", &k)
 		}
 		switch {
 		case rec.IsDisabled || rec.IsPrivate:
@@ -514,5 +559,5 @@ func (g *ghClient) lookupChunk(ctx context.Context, chunk []lookupKey, total int
 			out = append(out, lookupResult{key: k, record: &rec})
 		}
 	}
-	return out, nil
+	return out, false, nil
 }
