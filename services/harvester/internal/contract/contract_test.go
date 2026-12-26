@@ -182,7 +182,7 @@ func TestCatalogRejects(t *testing.T) {
 		"id of 16 characters":    edit("id", "0000000000000000"),
 		"same entry twice":       line + "\n" + line,
 		"line that is not JSON":  "not json",
-		"line far over the size": `{"name":"` + strings.Repeat("a", maxLine) + `"}`,
+		"line far over the size": `{"name":"` + strings.Repeat("a", MaxLine) + `"}`,
 	}
 	for name, in := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -305,4 +305,61 @@ func sources(n int, link string) []any {
 		out[i] = map[string]any{"kind": "hackernews", "url": link}
 	}
 	return out
+}
+
+// The logs of the daily job are public and every entry comes from strangers, so no error may quote one.
+func TestErrorsDontQuoteEntries(t *testing.T) {
+	const secret = "SECRETWORDS"
+	c := checker(t)
+	line := sampleLines(t)[0]
+	edit := func(field string, value any) string {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatal(err)
+		}
+		m[field] = value
+		out, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	cases := map[string]string{
+		"markup in name":       edit("name", "<b>"+secret),
+		"pattern of url":       edit("url", "http://"+secret),
+		"too long a tagline":   edit("tagline", strings.Repeat(secret, 100)),
+		"wrong type":           edit("tags", secret),
+		"unknown field":        edit(secret, true),
+		"bad enum":             edit("pricing", secret),
+		"broken id":            edit("id", secret),
+		"broken key":           edit("key", secret+"!"),
+		"id of another key":    edit("id", strings.Repeat("0", 32)),
+		"not JSON":             "{" + secret,
+		"a line of a stranger": secret + strings.Repeat("x", MaxLine),
+	}
+	for name, in := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := c.Catalog(strings.NewReader(in))
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			if strings.Contains(err.Error(), secret) || strings.Contains(strings.ToLower(err.Error()), strings.ToLower(secret)) {
+				t.Errorf("the error quotes the entry: %v", err)
+			}
+			if !strings.HasPrefix(err.Error(), "line 1") {
+				t.Errorf("the error doesn't name the line: %v", err)
+			}
+		})
+	}
+	// A line that is not JSON gets no more than its number, whatever the parser would say about it.
+	for _, in := range []string{"{" + secret, `{"name":"` + secret + `\q"}`, `{"stars": 1` + secret + `}`} {
+		if _, err := c.Catalog(strings.NewReader(in)); err == nil || err.Error() != "line 1: not valid JSON" {
+			t.Errorf("got %v", err)
+		}
+	}
+	// What it does say: the line, the id, the field and the rule.
+	_, err := c.Catalog(strings.NewReader(edit("name", "<b>")))
+	if want := "line 1 (id 0154820e0d55e5db62f8547001495613): /name breaks"; err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("got %v, want it to start with %q", err, want)
+	}
 }

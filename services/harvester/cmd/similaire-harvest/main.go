@@ -1,4 +1,5 @@
-// Command similaire-harvest builds the Similaire catalog. For now it can only check a catalog file.
+// Command similaire-harvest builds the Similaire catalog. For now it can check a catalog file, build a snapshot from the
+// gate's output and verify a snapshot.
 package main
 
 import (
@@ -11,6 +12,8 @@ import (
 	"github.com/Rellebruhh/Similaire/services/harvester/internal/contract"
 )
 
+const usage = "usage: similaire-harvest check|snapshot|verify [flags]"
+
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "similaire-harvest:", err)
@@ -18,13 +21,26 @@ func main() {
 	}
 }
 
+// run starts one command. Each command has a function of its own in a file of its own, so that a new one only adds a case.
 func run(args []string, out io.Writer) error {
-	if len(args) == 0 || args[0] != "check" {
-		return errors.New("usage: similaire-harvest check [-schema FILE] CATALOG")
+	if len(args) == 0 {
+		return errors.New(usage)
 	}
+	switch args[0] {
+	case "check":
+		return check(args[1:], out)
+	case "snapshot":
+		return snapshotCmd(args[1:], out)
+	case "verify":
+		return verifyCmd(args[1:], out)
+	}
+	return errors.New(usage)
+}
+
+func check(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	schema := fs.String("schema", "schema/app.schema.json", "entry schema")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
