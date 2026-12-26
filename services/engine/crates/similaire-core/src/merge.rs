@@ -143,7 +143,7 @@ fn host_of(key: &str) -> &str {
 /// What a source says about a stored app today.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Standing {
-    /// It lists the app today.
+    /// Its page is listed today, or its source answered in full and lists the app.
     Named,
     /// It did not answer in full, so it still speaks through the stored entry.
     Silent,
@@ -221,42 +221,63 @@ fn add_part_copies<'a>(
     }
 }
 
-/// Which source named which app today. The `github` source also counts when it is only a lookup.
-fn named_pairs(keyed: &BTreeMap<String, Vec<Candidate>>) -> HashSet<(&str, &str)> {
-    keyed
-        .iter()
-        .flat_map(|(key, group)| {
-            group
-                .iter()
-                .filter(|c| !c.lookup || c.source == GITHUB_SOURCE)
-                .map(move |c| (key.as_str(), c.source.as_str()))
-        })
-        .collect()
+/// What today's listings say, for deciding whether a stored source still names an app.
+struct Named<'a> {
+    /// The pages listed today, by app. A source is its address, not its name: a stranger's page at the same site is not
+    /// the page we know.
+    pages: HashSet<(&'a str, &'a str)>,
+    /// The sources that list the app on any page. The `github` source also counts when it is only a lookup.
+    sources: HashSet<(&'a str, &'a str)>,
+}
+
+fn named_today(keyed: &BTreeMap<String, Vec<Candidate>>) -> Named<'_> {
+    let mut named = Named {
+        pages: HashSet::new(),
+        sources: HashSet::new(),
+    };
+    for (key, group) in keyed {
+        for c in group {
+            if !c.lookup {
+                named.pages.insert((key.as_str(), c.source_url.as_str()));
+            }
+            if !c.lookup || c.source == GITHUB_SOURCE {
+                named.sources.insert((key.as_str(), c.source.as_str()));
+            }
+        }
+    }
+    named
 }
 
 /// What each source of a stored entry says today, in the order of `entry.sources`.
+///
+/// A stored page is named when that very page is listed today, or when its source answered in full, is believed and
+/// names the app on another page. Any other listing of the same source can be a stranger's: the stored page stays
+/// silent, and speaks through its stand-in.
 fn standings(
     entry: &Entry,
-    named: &HashSet<(&str, &str)>,
+    named: &Named,
     policy: &Policy,
     answered: &BTreeSet<String>,
     gone_pages: &BTreeSet<String>,
     doubted: &BTreeSet<String>,
 ) -> Vec<Standing> {
+    let key = entry.key.as_str();
     entry
         .sources
         .iter()
         .map(|source| {
             let kind = source.kind.as_str();
-            if named.contains(&(entry.key.as_str(), kind)) {
+            let believed = policy.is_complete(kind) && answered.contains(kind);
+            let in_full = kind == GITHUB_SOURCE || (believed && !doubted.contains(kind));
+            if named.pages.contains(&(key, source.url.as_str()))
+                || (in_full && named.sources.contains(&(key, kind)))
+            {
                 Standing::Named
             } else if policy.source_rank(kind).is_none() {
                 Standing::Removed
             } else if doubted.contains(kind) {
                 Standing::Silent
-            } else if (policy.is_complete(kind) && answered.contains(kind))
-                || gone_pages.contains(&source.url)
-            {
+            } else if believed || gone_pages.contains(&source.url) {
                 Standing::Dropped
             } else {
                 Standing::Silent
@@ -268,7 +289,7 @@ fn standings(
 /// A source that would take away more than `max_source_loss_ratio` of its stored apps is not believed: its apps stay.
 fn doubt_answers(
     previous: &[Entry],
-    named: &HashSet<(&str, &str)>,
+    named: &Named,
     policy: &Policy,
     answered: &BTreeSet<String>,
     gone_pages: &BTreeSet<String>,
@@ -383,6 +404,27 @@ impl Stored<'_> {
     }
 }
 
+impl Stored<'_> {
+    /// An app that leaves without a reason keeps its place in the waiting list, with the day it was first seen: one
+    /// item that is missing from a long list must not cost an undated app a month. Not when a reviewed source dropped
+    /// it, a page of it is gone, or its source left the policy: then nobody vouches for it any more.
+    fn may_wait(&self, policy: &Policy, gone_pages: &BTreeSet<String>) -> bool {
+        !self
+            .entry
+            .sources
+            .iter()
+            .zip(&self.states)
+            .any(|(source, state)| {
+                gone_pages.contains(&source.url)
+                    || match state {
+                        Standing::Removed => true,
+                        Standing::Dropped => policy.is_reviewed(&source.kind),
+                        Standing::Named | Standing::Silent => false,
+                    }
+            })
+    }
+}
+
 /// The app's candidates and its stored entry as one group for `judge`.
 fn group_for_judge(today: Vec<Candidate>, stored: Option<&Stored>) -> Vec<Candidate> {
     let mut group = today;
@@ -412,6 +454,8 @@ fn group_for_judge(today: Vec<Candidate>, stored: Option<&Stored>) -> Vec<Candid
 /// What `judge` said about one app, and what the run needs to know of it.
 struct Decision {
     judged: Judged,
+    /// The day it would start waiting from.
+    first_seen: Timestamp,
     /// The entry itself moves to the catalog, so whether there was one is kept here.
     published: bool,
     /// The source whose flood this app would belong to, when it is new.
@@ -434,19 +478,21 @@ struct Context<'a> {
     now: Timestamp,
 }
 
-fn most_trusted<'c>(group: &'c [Candidate], policy: &Policy) -> Option<&'c Candidate> {
-    let order = |c: &&Candidate| {
-        (
-            policy.source_rank(&c.source).unwrap_or(usize::MAX),
-            c.source.clone(),
-            c.source_url.clone(),
-        )
-    };
+/// The one order of trust among listings: the more trusted source first, then its name and page.
+fn listing_order(c: &Candidate, policy: &Policy) -> (usize, String, String) {
+    (
+        policy.source_rank(&c.source).unwrap_or(usize::MAX),
+        c.source.clone(),
+        c.source_url.clone(),
+    )
+}
+
+/// The most trusted listing of an app. A lookup is no listing.
+fn most_trusted_listing<'c>(group: &'c [Candidate], policy: &Policy) -> Option<&'c Candidate> {
     group
         .iter()
         .filter(|c| !c.lookup)
-        .min_by_key(order)
-        .or_else(|| group.iter().min_by_key(order))
+        .min_by_key(|c| listing_order(c, policy))
 }
 
 /// A stored app that no source lists any more is judged once more from its stored entry, as if all its sources were
@@ -476,6 +522,8 @@ fn last_look(
         let known = Known {
             first_seen: Some(entry.first_seen_at),
             published: true,
+            name: Some(entry.name.clone()),
+            tagline: entry.tagline.clone(),
         };
         let judged = judge(&group, &known, cx.policy, cx.threats, cx.now);
         (judged.reasons, judged.gone_hosts)
@@ -491,6 +539,7 @@ fn last_look(
             gone_hosts,
         },
         published: false,
+        first_seen: entry.first_seen_at,
         new_for: None,
         listed_by: BTreeSet::new(),
         source_url: entry
@@ -516,14 +565,18 @@ fn decide(
         return last_look(key, group, previous?, cx);
     }
 
-    let known = match (kept, in_waiting) {
+    // The day the app was first seen counts whoever names it today. It is `published` only while one of its stored
+    // sources is still there and the last store that vouched for it hasn't dropped it.
+    let known = match (previous, in_waiting) {
         (Some(stored), _) => Known {
             first_seen: Some(stored.entry.first_seen_at),
-            published: !stored.lost_its_reviewed_sources(cx.policy),
+            published: kept.is_some() && !stored.lost_its_reviewed_sources(cx.policy),
+            name: Some(stored.entry.name.clone()),
+            tagline: stored.entry.tagline.clone(),
         },
         (None, Some(waiting)) => Known {
             first_seen: Some(waiting.first_seen),
-            published: false,
+            ..Known::default()
         },
         (None, None) => Known::default(),
     };
@@ -554,26 +607,26 @@ fn decide(
         && !cx.threats.is_delisted(key)
         && judged.key.is_some()
         && would_be_remembered;
+    let most_trusted = most_trusted_listing(&group, cx.policy);
     let new_for = is_new
-        .then(|| {
-            group.iter().filter(|c| !c.lookup).min_by_key(|c| {
-                (
-                    cx.policy.source_rank(&c.source).unwrap_or(usize::MAX),
-                    c.source.clone(),
-                )
-            })
-        })
-        .flatten()
-        .map(|c| c.source.clone());
+        .then(|| most_trusted.map(|c| c.source.clone()))
+        .flatten();
     Some(Decision {
         published: judged.entry.is_some(),
+        // A repo that was registered again is another project: its wait starts today.
+        first_seen: if key.starts_with("github.com/") {
+            cx.now
+        } else {
+            first_seen
+        },
         new_for,
         listed_by: group
             .iter()
             .filter(|c| !c.lookup)
             .map(|c| c.source.clone())
             .collect(),
-        source_url: most_trusted(&group, cx.policy)
+        source_url: most_trusted
+            .or_else(|| group.iter().min_by_key(|c| listing_order(c, cx.policy)))
             .map(|c| c.source_url.clone())
             .unwrap_or_default(),
         judged,
@@ -582,8 +635,6 @@ fn decide(
 
 // --- the whole run ------------------------------------------------------------------------------------------------------
 
-/// A stored repo has to be looked up again today, or be known to be gone. Otherwise our own collector didn't finish, and
-/// a missing answer must not be read as a deleted app.
 /// A line of `deny.txt` or `blocked_links.txt` refuses the key.
 fn is_refused(key: &str, policy: &Policy) -> bool {
     policy.denies(key)
@@ -594,6 +645,8 @@ fn is_refused(key: &str, policy: &Policy) -> bool {
         .is_err()
 }
 
+/// A stored repo has to be looked up again today, or be known to be gone. Otherwise our own collector didn't finish, and
+/// a missing answer must not be read as a deleted app.
 fn check_refreshed(
     previous: &[Entry],
     candidates: &[Candidate],
@@ -681,9 +734,11 @@ fn flooded_sources(decisions: &[(String, Decision)], policy: &Policy) -> BTreeMa
         .collect()
 }
 
+/// The waiting list after today: who starts, who goes on, who is published, forgotten or taken down.
 fn update_waiting(
     waiting: &BTreeMap<String, Waiting>,
     decisions: &[(String, Decision)],
+    leavers: Vec<(String, Waiting)>,
     policy: &Policy,
     delisted: &BTreeMap<String, Delisted>,
     now: Timestamp,
@@ -697,13 +752,16 @@ fn update_waiting(
             out.entry(key.clone())
                 .and_modify(|w| w.last_seen = now)
                 .or_insert(Waiting {
-                    first_seen: now,
+                    first_seen: decision.first_seen,
                     last_seen: now,
                 });
         } else if let Some(w) = out.get_mut(key) {
             // Held for another reason: it keeps its place, or an app with bait text would start over every 30 days.
             w.last_seen = now;
         }
+    }
+    for (key, w) in leavers {
+        out.entry(key).or_insert(w);
     }
     let forget_after = i64::from(policy.limits.forget_waiting_after_days) * SECONDS_PER_DAY;
     let mut taken_down = policy.takedowns();
@@ -718,6 +776,189 @@ fn update_waiting(
 
 fn kinds(entry: &Entry) -> BTreeSet<&str> {
     entry.sources.iter().map(|s| s.kind.as_str()).collect()
+}
+
+/// What every stored entry's sources say today, and which sources are not believed because they would take away too
+/// many of their apps.
+fn stored_standings<'a>(
+    previous: &'a [Entry],
+    keyed: &BTreeMap<String, Vec<Candidate>>,
+    policy: &Policy,
+    run: (&BTreeSet<String>, &BTreeSet<String>),
+    big_change: bool,
+) -> (BTreeMap<&'a str, Stored<'a>>, BTreeMap<String, Doubt>) {
+    let (answered, gone_pages) = run;
+    let named = named_today(keyed);
+    let doubts = if big_change {
+        BTreeMap::new()
+    } else {
+        doubt_answers(previous, &named, policy, answered, gone_pages)
+    };
+    let doubted: BTreeSet<String> = doubts.keys().cloned().collect();
+    let mut stored: BTreeMap<&str, Stored> = BTreeMap::new();
+    for entry in previous {
+        let states = standings(entry, &named, policy, answered, gone_pages, &doubted);
+        stored
+            .entry(entry.key.as_str())
+            .or_insert(Stored { entry, states });
+    }
+    (stored, doubts)
+}
+
+/// Every app of today and of the last catalog, judged, in the order of the keys.
+fn decide_all(
+    mut today: BTreeMap<String, Vec<Candidate>>,
+    stored: &BTreeMap<&str, Stored>,
+    cx: &Context,
+) -> Vec<(String, Decision)> {
+    let keys: BTreeSet<String> = today
+        .keys()
+        .cloned()
+        .chain(stored.keys().map(|k| (*k).to_owned()))
+        .collect();
+    let mut decisions = Vec::new();
+    for key in keys {
+        let group = today.remove(&key).unwrap_or_default();
+        if let Some(decision) = decide(&key, group, stored.get(key.as_str()), cx) {
+            decisions.push((key, decision));
+        }
+    }
+    decisions
+}
+
+/// A flood stays in its source: its new apps are ignored without a trace, and the rest of the run goes on.
+fn ignore_floods(
+    decisions: &mut Vec<(String, Decision)>,
+    doubts: &mut BTreeMap<String, Doubt>,
+    policy: &Policy,
+) {
+    for (source, new) in flooded_sources(decisions, policy) {
+        doubts
+            .entry(source.clone())
+            .or_insert_with(|| Doubt {
+                source,
+                missing: 0,
+                new: 0,
+            })
+            .new = new;
+    }
+    let flooded: BTreeSet<&str> = doubts
+        .values()
+        .filter(|d| d.new > 0)
+        .map(|d| d.source.as_str())
+        .collect();
+    decisions.retain(|(_, d)| d.new_for.as_deref().is_none_or(|s| !flooded.contains(s)));
+}
+
+/// Writes every decision down, one app after the other in the order of the keys: the entries, what is held, and the
+/// takedowns that follow.
+fn write_down(
+    decisions: &mut [(String, Decision)],
+    keyless: &[Candidate],
+    takedowns: &mut Remembering,
+    threats: &mut Threats,
+    sources: &mut BTreeMap<String, SourceCount>,
+) -> (Vec<Entry>, Vec<Held>) {
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut held: Vec<Held> = Vec::new();
+    for (key, decision) in decisions.iter_mut() {
+        let judged = &mut decision.judged;
+        match judged.entry.take() {
+            Some(entry) => {
+                if takedowns.lines.remove(&entry.key).is_some() {
+                    // The line leaves today, and must not shield what is below it from today's takedowns either.
+                    threats.remove_delisted(&entry.key);
+                }
+                for kind in kinds(&entry) {
+                    sources.entry(kind.to_owned()).or_default().published += 1;
+                }
+                entries.push(entry);
+            }
+            None => {
+                for source in &decision.listed_by {
+                    sources.entry(source.clone()).or_default().held += 1;
+                }
+                held.push(Held {
+                    key: judged.key.clone(),
+                    source_url: decision.source_url.clone(),
+                    reasons: judged.reasons.clone(),
+                });
+            }
+        }
+        takedowns.add_for(key, judged, threats);
+    }
+    for c in keyless {
+        sources.entry(c.source.clone()).or_default().held += 1;
+        held.push(Held {
+            key: None,
+            source_url: c.source_url.clone(),
+            reasons: BTreeSet::from([Reason::BadUrl]),
+        });
+    }
+    entries.sort_by(|a, b| a.id.cmp(&b.id));
+    held.sort_by(|a, b| {
+        (&a.key, &a.source_url, &a.reasons).cmp(&(&b.key, &b.source_url, &b.reasons))
+    });
+    (entries, held)
+}
+
+/// The stored apps that are not in the new catalog, and how much of each source's apps that is.
+fn find_left(
+    previous: &[Entry],
+    entries: &[Entry],
+    decisions: &[(String, Decision)],
+) -> (Vec<Left>, BTreeMap<String, SourceLoss>) {
+    let kept_keys: HashSet<&str> = entries.iter().map(|e| e.key.as_str()).collect();
+    let held_reasons: HashMap<&str, &BTreeSet<Reason>> = decisions
+        .iter()
+        .map(|(k, d)| (k.as_str(), &d.judged.reasons))
+        .collect();
+    let mut by_source: BTreeMap<String, SourceLoss> = BTreeMap::new();
+    let mut left: Vec<Left> = Vec::new();
+    for entry in previous {
+        let leaves = !kept_keys.contains(entry.key.as_str());
+        for kind in kinds(entry) {
+            let loss = by_source.entry(kind.to_owned()).or_default();
+            loss.stored += 1;
+            loss.left += usize::from(leaves);
+        }
+        if leaves {
+            left.push(Left {
+                key: entry.key.clone(),
+                reasons: held_reasons
+                    .get(entry.key.as_str())
+                    .map(|r| (*r).clone())
+                    .unwrap_or_default(),
+            });
+        }
+    }
+    left.sort_by(|a, b| a.key.cmp(&b.key));
+    left.dedup_by(|a, b| a.key == b.key);
+    (left, by_source)
+}
+
+/// The apps that left without a reason and may wait, each with the day it was first seen.
+fn leavers_that_wait(
+    left: &[Left],
+    stored: &BTreeMap<&str, Stored>,
+    policy: &Policy,
+    gone_pages: &BTreeSet<String>,
+    now: Timestamp,
+) -> Vec<(String, Waiting)> {
+    left.iter()
+        .filter(|l| l.reasons.is_empty())
+        .filter_map(|l| stored.get(l.key.as_str()))
+        .filter(|s| s.may_wait(policy, gone_pages))
+        .map(|s| {
+            (
+                s.entry.key.clone(),
+                Waiting {
+                    first_seen: s.entry.first_seen_at,
+                    last_seen: now,
+                },
+            )
+        })
+        .collect()
 }
 
 /// Builds the new catalog, or says why the run must stop.
@@ -755,146 +996,39 @@ pub fn build(
 
     let mut today = group_by_key(candidates, policy);
     add_part_copies(&mut today.keyed, previous.iter().map(|e| e.key.as_str()));
-
-    // What every stored entry's sources say today.
-    let named = named_pairs(&today.keyed);
-    let mut doubts = if big_change {
-        BTreeMap::new()
-    } else {
-        doubt_answers(&previous, &named, policy, &answered, &gone_pages)
+    let (stored, mut doubts) = stored_standings(
+        &previous,
+        &today.keyed,
+        policy,
+        (&answered, &gone_pages),
+        big_change,
+    );
+    let cx = Context {
+        policy,
+        threats: &threats,
+        waiting: &waiting,
+        now,
     };
-    let doubted: BTreeSet<String> = doubts.keys().cloned().collect();
-    let states: Vec<Vec<Standing>> = previous
-        .iter()
-        .map(|e| standings(e, &named, policy, &answered, &gone_pages, &doubted))
-        .collect();
-    drop(named);
-
-    let mut stored: BTreeMap<&str, Stored> = BTreeMap::new();
-    for (entry, states) in previous.iter().zip(states) {
-        stored
-            .entry(entry.key.as_str())
-            .or_insert(Stored { entry, states });
-    }
-
-    let keys: BTreeSet<String> = today
-        .keyed
-        .keys()
-        .cloned()
-        .chain(stored.keys().map(|k| (*k).to_owned()))
-        .collect();
-    let mut decisions: Vec<(String, Decision)> = Vec::new();
-    {
-        let cx = Context {
-            policy,
-            threats: &threats,
-            waiting: &waiting,
-            now,
-        };
-        for key in keys {
-            let group = today.keyed.remove(&key).unwrap_or_default();
-            if let Some(decision) = decide(&key, group, stored.get(key.as_str()), &cx) {
-                decisions.push((key, decision));
-            }
-        }
-    }
-
-    // A flood stays in its source: its new apps are ignored without a trace, and the rest of the run goes on.
+    let mut decisions = decide_all(today.keyed, &stored, &cx);
     if !big_change {
-        for (source, new) in flooded_sources(&decisions, policy) {
-            doubts
-                .entry(source.clone())
-                .or_insert_with(|| Doubt {
-                    source,
-                    missing: 0,
-                    new: 0,
-                })
-                .new = new;
-        }
-        let flooded: BTreeSet<&str> = doubts
-            .values()
-            .filter(|d| d.new > 0)
-            .map(|d| d.source.as_str())
-            .collect();
-        decisions.retain(|(_, d)| d.new_for.as_deref().is_none_or(|s| !flooded.contains(s)));
+        ignore_floods(&mut decisions, &mut doubts, policy);
     }
 
-    // Everything that stays is written down, one app after the other in the order of the keys.
     let mut takedowns = Remembering {
         policy,
         now,
         lines: delisted.into_iter().map(|d| (d.key.clone(), d)).collect(),
     };
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut held: Vec<Held> = Vec::new();
-    for (key, decision) in &mut decisions {
-        let judged = &mut decision.judged;
-        match judged.entry.take() {
-            Some(entry) => {
-                if takedowns.lines.remove(&entry.key).is_some() {
-                    // The line leaves today, and must not shield what is below it from today's takedowns either.
-                    threats.remove_delisted(&entry.key);
-                }
-                for kind in kinds(&entry) {
-                    sources.entry(kind.to_owned()).or_default().published += 1;
-                }
-                entries.push(entry);
-            }
-            None => {
-                for source in &decision.listed_by {
-                    sources.entry(source.clone()).or_default().held += 1;
-                }
-                held.push(Held {
-                    key: judged.key.clone(),
-                    source_url: decision.source_url.clone(),
-                    reasons: judged.reasons.clone(),
-                });
-            }
-        }
-        takedowns.add_for(key, judged, &mut threats);
-    }
-    for c in &today.keyless {
-        sources.entry(c.source.clone()).or_default().held += 1;
-        held.push(Held {
-            key: None,
-            source_url: c.source_url.clone(),
-            reasons: BTreeSet::from([Reason::BadUrl]),
-        });
-    }
-    let waiting = update_waiting(&waiting, &decisions, policy, &takedowns.lines, now);
-
-    entries.sort_by(|a, b| a.id.cmp(&b.id));
-    held.sort_by(|a, b| {
-        (&a.key, &a.source_url, &a.reasons).cmp(&(&b.key, &b.source_url, &b.reasons))
-    });
+    let (entries, held) = write_down(
+        &mut decisions,
+        &today.keyless,
+        &mut takedowns,
+        &mut threats,
+        &mut sources,
+    );
 
     // Losing too much of the last catalog is a surprise, whatever the reason.
-    let kept_keys: HashSet<&str> = entries.iter().map(|e| e.key.as_str()).collect();
-    let held_reasons: HashMap<&str, &BTreeSet<Reason>> = decisions
-        .iter()
-        .map(|(k, d)| (k.as_str(), &d.judged.reasons))
-        .collect();
-    let mut by_source: BTreeMap<String, SourceLoss> = BTreeMap::new();
-    let mut left: Vec<Left> = Vec::new();
-    for entry in &previous {
-        let leaves = !kept_keys.contains(entry.key.as_str());
-        for kind in kinds(entry) {
-            let loss = by_source.entry(kind.to_owned()).or_default();
-            loss.stored += 1;
-            loss.left += usize::from(leaves);
-        }
-        if leaves {
-            left.push(Left {
-                key: entry.key.clone(),
-                reasons: held_reasons
-                    .get(entry.key.as_str())
-                    .map(|r| (*r).clone())
-                    .unwrap_or_default(),
-            });
-        }
-    }
-    left.sort_by(|a, b| a.key.cmp(&b.key));
-    left.dedup_by(|a, b| a.key == b.key);
+    let (left, by_source) = find_left(&previous, &entries, &decisions);
     if !big_change && exceeds(left.len(), previous.len(), policy.limits.max_removed_ratio) {
         return Err(Stop::TooManyRemoved {
             removed: left.len(),
@@ -902,6 +1036,8 @@ pub fn build(
             by_source,
         });
     }
+    let leavers = leavers_that_wait(&left, &stored, policy, &gone_pages, now);
+    let waiting = update_waiting(&waiting, &decisions, leavers, policy, &takedowns.lines, now);
 
     let previous_keys: HashSet<&str> = previous.iter().map(|e| e.key.as_str()).collect();
     let new = entries
@@ -912,11 +1048,10 @@ pub fn build(
     for reason in held.iter().flat_map(|h| &h.reasons) {
         *reasons.entry(*reason).or_default() += 1;
     }
-    let delisted: Vec<Delisted> = takedowns.lines.into_values().collect();
     Ok(Outcome {
         entries,
         held,
-        delisted,
+        delisted: takedowns.lines.into_values().collect(),
         waiting,
         doubted: doubts.into_values().collect(),
         left,

@@ -241,7 +241,7 @@ fn a_run_writes_the_catalog_the_takedowns_the_report_and_the_waiting_list() {
 
     let catalog = json_lines(&world, "out/catalog.ndjson");
     let keys: Vec<&str> = catalog.iter().map(|e| e["key"].as_str().unwrap()).collect();
-    let mut ids: Vec<&str> = catalog.iter().map(|e| e["id"].as_str().unwrap()).collect();
+    let ids: Vec<&str> = catalog.iter().map(|e| e["id"].as_str().unwrap()).collect();
     assert_eq!(catalog.len(), 11);
     assert!(
         [
@@ -259,7 +259,6 @@ fn a_run_writes_the_catalog_the_takedowns_the_report_and_the_waiting_list() {
         s
     };
     assert_eq!(ids, sorted, "sorted by id");
-    ids.dedup();
 
     assert_eq!(world.read("out/delisted.ndjson").unwrap(), "");
     let waiting = json_lines(&world, "work/state/waiting.ndjson");
@@ -664,12 +663,11 @@ fn no_previous_catalog_is_an_error() {
 #[test]
 fn an_empty_threat_list_is_an_error() {
     let page = "<!DOCTYPE html>\n<html><title>zzleak 502 Bad Gateway</title></html>\n";
-    for (file, other) in [("domains.txt", "urls.txt"), ("urls.txt", "domains.txt")] {
+    for file in ["domains.txt", "urls.txt"] {
         for body in ["", "\n# only a comment\n", page] {
             let world = World::new();
             world.write(&format!("work/threats/{file}"), body);
             refused(&world, &[], &[&format!("threats/{file}")], "zzleak");
-            let _ = other;
         }
     }
     // Both an HTML page and an empty answer are caught for every list, and a list that has a name is enough.

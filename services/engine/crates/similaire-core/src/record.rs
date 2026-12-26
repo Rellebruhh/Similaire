@@ -95,10 +95,7 @@ pub(crate) fn whole_seconds<S: Serializer>(at: &Timestamp, out: S) -> Result<S::
     out.collect_str(&cut)
 }
 
-pub(crate) fn whole_seconds_option<S: Serializer>(
-    at: &Option<Timestamp>,
-    out: S,
-) -> Result<S::Ok, S::Error> {
+fn whole_seconds_option<S: Serializer>(at: &Option<Timestamp>, out: S) -> Result<S::Ok, S::Error> {
     match at {
         Some(at) => whole_seconds(at, out),
         None => out.serialize_none(),

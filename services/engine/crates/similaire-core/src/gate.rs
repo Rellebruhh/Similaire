@@ -1,7 +1,7 @@
 //! The safety judge: given every listing of one app, decide whether it is published and build its entry.
 
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -65,10 +65,13 @@ pub fn allow_clears(reason: Reason) -> bool {
 }
 
 /// What earlier runs know of a key.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Known {
     pub first_seen: Option<Timestamp>,
     pub published: bool,
+    /// The name and tagline the catalog has for it. While anyone still says them, nobody else's words lead.
+    pub name: Option<String>,
+    pub tagline: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -413,14 +416,17 @@ fn key_reasons(
 /// Picks who leads and says what is wrong with the text.
 ///
 /// With speakers the most trusted one leads and every speaker's text is checked. Without one, every listing is open to
-/// anyone, so the lead is a clean listing: first from a source that many people edit, then the oldest dated one, ties
-/// going to the more trusted source. A cleared key never makes a listing lead while a clean one exists. When nobody is
+/// anyone, so the lead is a clean listing: first from a source that many people edit, then one that says the stored
+/// name and tagline, then one that says the stored name, then the oldest dated one and the undated ones last. Ties go
+/// to the more trusted source. So nobody can rename an app on a day its own source is quiet, or with a page that
+/// claims an older date. A cleared key never makes a listing lead while a clean one exists. When nobody is
 /// clean the most trusted listing's problems are the reasons.
 fn choose_lead<'l, 'a>(
     first: &'l Listing<'a>,
     listings: &'l [Listing<'a>],
     speakers: &[&'l Listing<'a>],
     allowed: bool,
+    known: &Known,
     policy: &Policy,
 ) -> (&'l Listing<'a>, BTreeSet<Reason>) {
     let max_name = policy.limits.max_name_chars.min(SCHEMA_MAX_NAME);
@@ -435,12 +441,30 @@ fn choose_lead<'l, 'a>(
         .iter()
         .map(|l| (l, text_reasons(l, max_name, policy)))
         .collect();
+    let max_tagline = policy.limits.max_tagline_chars.min(SCHEMA_MAX_TAGLINE);
+    // Names and taglines are compared the way they are published.
+    let stored_name = known.name.as_deref().map(|n| clean_line(n, max_name));
+    let stored_tagline = known.tagline.as_deref().map(|t| clean_line(t, max_tagline));
+    let says_name = |l: &Listing| {
+        stored_name
+            .as_ref()
+            .is_some_and(|n| !n.is_empty() && &clean_line(&l.c.name, max_name) == n)
+    };
+    let says_tagline = |l: &Listing| {
+        stored_tagline.as_ref().is_some_and(|t| {
+            l.c.tagline
+                .as_deref()
+                .is_some_and(|x| &clean_line(x, max_tagline) == t)
+        })
+    };
     let clean = judged
         .iter()
         .filter(|(_, r)| r.is_empty())
         .min_by_key(|(l, _)| {
             (
                 !policy.is_edited_by_many(&l.c.source),
+                !(says_name(l) && says_tagline(l)),
+                !says_name(l),
                 l.c.created_at.is_none(),
                 l.c.created_at,
                 l.rank,
@@ -489,7 +513,14 @@ pub fn judge(
         };
     };
     let speakers = speakers_of(&listings, &key, policy);
-    let (lead, text) = choose_lead(first, &listings, &speakers, policy.allows(&key), policy);
+    let (lead, text) = choose_lead(
+        first,
+        &listings,
+        &speakers,
+        policy.allows(&key),
+        known,
+        policy,
+    );
 
     let mut reasons = text;
     reasons.extend(link_reasons(&listings, &speakers, policy, threats));
@@ -599,27 +630,7 @@ fn build_entry(
         speakers.iter().any(|l| l.c.archived)
     };
 
-    // In order of trust, newest first. A looked-up record is not somewhere the app was listed.
-    let mut listed: Vec<&Listing> = listings.iter().filter(|l| !l.c.lookup).collect();
-    listed.sort_by_key(|l| {
-        (
-            l.rank,
-            Reverse(l.c.created_at),
-            Reverse(l.c.last_activity_at),
-            l.c.source_url.clone(),
-        )
-    });
-    let mut sources: Vec<SourceRef> = Vec::new();
-    for l in listed {
-        let source = SourceRef {
-            kind: l.c.source.clone(),
-            url: l.c.source_url.clone(),
-        };
-        if !sources.contains(&source) {
-            sources.push(source);
-        }
-    }
-    sources.truncate(MAX_SOURCES);
+    let sources = kept_sources(listings);
 
     Entry {
         id: entry_id(key),
@@ -645,6 +656,44 @@ fn build_entry(
         first_seen_at: now,
         checked_at: now,
     }
+}
+
+/// Where the app was listed, in order of trust and newest first within a source. A looked-up record is not somewhere
+/// the app was listed. At most `MAX_SOURCES` places: the oldest listing of each source comes first, then the second
+/// oldest of each, and so on. The next run reads this list as its memory of who lists the app, so twenty new pages
+/// must not push the real source out.
+fn kept_sources(listings: &[Listing]) -> Vec<SourceRef> {
+    let mut listed: Vec<&Listing> = listings.iter().filter(|l| !l.c.lookup).collect();
+    listed.sort_by_key(|l| {
+        (
+            l.rank,
+            Reverse(l.c.created_at),
+            Reverse(l.c.last_activity_at),
+            l.c.source_url.clone(),
+        )
+    });
+    // The same page twice is one place.
+    let mut seen = BTreeSet::new();
+    listed.retain(|l| seen.insert((l.c.source.as_str(), l.c.source_url.as_str())));
+    // (place counted from the oldest listing of its source, position in the order above)
+    let mut counted: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut by_age: Vec<(usize, usize)> = Vec::new();
+    for (position, l) in listed.iter().enumerate().rev() {
+        let place = counted.entry(l.c.source.as_str()).or_default();
+        by_age.push((*place, position));
+        *place += 1;
+    }
+    by_age.sort_unstable();
+    by_age.truncate(MAX_SOURCES);
+    let mut kept: Vec<usize> = by_age.into_iter().map(|(_, position)| position).collect();
+    kept.sort_unstable();
+    kept.into_iter()
+        .filter_map(|i| listed.get(i))
+        .map(|l| SourceRef {
+            kind: l.c.source.clone(),
+            url: l.c.source_url.clone(),
+        })
+        .collect()
 }
 
 /// Categories with a matching topic or label, or if there is none, a matching keyword in the name and tagline, or
