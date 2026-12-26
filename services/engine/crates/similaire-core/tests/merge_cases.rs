@@ -2823,3 +2823,328 @@ fn a_stored_repo_that_only_deny_txt_refuses_needs_no_record() {
     let out = go_with(run(today, previous), &p, &Lists::default()).unwrap();
     assert_eq!(lines_of(&out), [("github.com/o/r", Reason::Denied)]);
 }
+
+// --- fix round 1, second part: rulings M to R ---------------------------------------------------------------------------------
+
+#[test]
+fn a_link_inside_a_project_is_published_as_the_project() {
+    let out = go(run(
+        vec![listing(
+            "homebrew",
+            "https://gitlab.com/Good/App/-/issues/666",
+        )],
+        vec![],
+    ));
+    let e = entry(&out, "gitlab.com/good/app");
+    assert_eq!(e.url, "https://gitlab.com/Good/App");
+}
+
+/// A stored app from Hacker News with a post that has left the window, and a stranger's copy of its words.
+fn copied_words() -> (Entry, Candidate) {
+    let mut before = stored(
+        "good.example",
+        &[("hackernews", "https://news.example/item?id=1")],
+    );
+    before.name = "Good".into();
+    before.tagline = Some("The real tagline".into());
+    let mut copy = listing("peerpush", "https://good.example");
+    copy.name = "Good".into();
+    copy.tagline = Some("The real tagline".into());
+    copy.license = Some("GPL-3.0-only".into());
+    copy.topics = vec!["note-taking".into()];
+    copy.created_at = Some(before.first_seen_at - SignedDuration::from_secs(30 * DAY));
+    (before, copy)
+}
+
+#[test]
+fn a_copy_of_the_name_and_tagline_does_not_take_the_lead() {
+    let (before, copy) = copied_words();
+    let (mut previous, today) = fillers("homebrew", 20, 20);
+    previous.push(before);
+    let mut candidates = today;
+    candidates.push(copy);
+    let out = go(run(candidates, previous));
+    let e = entry(&out, "good.example");
+    assert_eq!(e.license, None, "his licence");
+    assert!(e.tags.is_empty(), "his tags");
+    assert_eq!(
+        e.sources[0].kind, "hackernews",
+        "the page that led stays first"
+    );
+    assert_eq!(e.sources.len(), 2);
+}
+
+#[test]
+fn the_maker_can_change_the_tagline_on_their_own_page_and_a_copy_does_not_win() {
+    let (before, copy) = copied_words();
+    let mut mine = listing("hackernews", "https://good.example");
+    mine.source_url = "https://news.example/item?id=1".into();
+    mine.name = "Good".into();
+    mine.tagline = Some("A new tagline".into());
+    let (mut previous, today) = fillers("homebrew", 20, 20);
+    previous.push(before);
+    let mut candidates = today;
+    candidates.extend([copy, mine]);
+    let out = go(run(candidates, previous));
+    let e = entry(&out, "good.example");
+    assert_eq!(e.tagline.as_deref(), Some("A new tagline"));
+    assert_eq!(e.license, None);
+    assert_eq!(e.sources[0].url, "https://news.example/item?id=1");
+}
+
+#[test]
+fn only_when_the_page_that_led_is_dropped_does_somebody_else_lead() {
+    // Allowed: the page was dropped by its source, so a copy can lead. It must be the source's own word that drops it.
+    let (mut before, copy) = copied_words();
+    before.sources = vec![SourceRef {
+        kind: "mcp-registry".into(),
+        url: "https://mcp-registry.example/real".into(),
+    }];
+    let (mut previous, today) = fillers("mcp-registry", 30, 30);
+    previous.push(before);
+    let mut candidates = today;
+    candidates.push(copy);
+    let r = Run {
+        candidates,
+        previous,
+        answered: BTreeSet::from(["mcp-registry".to_owned()]),
+        ..Run::default()
+    };
+    let out = go(r);
+    let e = entry(&out, "good.example");
+    assert_eq!(e.license.as_deref(), Some("GPL-3.0-only"));
+    assert_eq!(e.sources.len(), 1);
+}
+
+#[test]
+fn the_first_source_is_where_the_name_comes_from_and_keeps_its_place_among_twenty() {
+    // Hacker News leads by its age. PeerPush ranks higher in the order of trust, and 24 other pages come after.
+    let mut lead = listing("hackernews", "https://good.example");
+    lead.created_at = Some(days_ago(300));
+    lead.name = "Lead".into();
+    let mut list = vec![lead];
+    for i in 0..24 {
+        let mut c = listing("peerpush", "https://good.example");
+        c.source_url = format!("https://peerpush.example/{i:02}");
+        c.created_at = Some(days_ago(100 - i));
+        list.push(c);
+    }
+    let out = go(run(list, vec![]));
+    let e = entry(&out, "good.example");
+    assert_eq!(e.name, "Lead");
+    assert_eq!(e.sources.len(), 20);
+    assert_eq!(e.sources[0].kind, "hackernews");
+}
+
+#[test]
+fn a_looked_up_lead_leaves_the_order_of_sources_alone() {
+    let mut post = listing("hackernews", "https://github.com/o/r");
+    post.url = None;
+    post.repo_url = Some("https://github.com/o/r".into());
+    let mut launch = listing("peerpush", "https://github.com/o/r");
+    launch.url = None;
+    launch.repo_url = Some("https://github.com/o/r".into());
+    let out = go(run(vec![lookup("o/r"), post, launch], vec![]));
+    let kinds: Vec<&str> = entry(&out, "github.com/o/r")
+        .sources
+        .iter()
+        .map(|s| s.kind.as_str())
+        .collect();
+    assert_eq!(kinds, ["peerpush", "hackernews"]);
+}
+
+#[test]
+fn a_held_app_keeps_its_first_day_in_the_waiting_list() {
+    // A wrong phrase in lures.txt holds the stored app for one day.
+    let p = policy();
+    let strict = Policy::parse(&PolicyFiles {
+        lures: "good tool\n",
+        ..files_of(&p)
+    })
+    .unwrap();
+    let mut before = stored_from("good.example", "hackernews");
+    before.name = "Good tool".into();
+    before.first_seen_at = days_ago(200);
+    let (mut previous, today) = fillers("homebrew", 20, 20);
+    previous.push(before);
+    let d0 = build(
+        run(today.clone(), previous),
+        &strict,
+        threats(&strict, &Lists::default()),
+        day(0),
+    )
+    .unwrap();
+    assert!(!keys(&d0).contains("good.example"));
+    assert_eq!(
+        d0.waiting["good.example"],
+        waiting_since(days_ago(200), day(0))
+    );
+    // The phrase is taken out and the app is listed again, without a date.
+    let mut again = today;
+    again.push(undated("hackernews", "https://good.example"));
+    let d1 = at(next(d0, again), &p, &Lists::default(), 1);
+    assert!(keys(&d1).contains("good.example"), "{:?}", d1.held);
+}
+
+fn files_of(_p: &Policy) -> PolicyFiles<'static> {
+    PolicyFiles {
+        limits: LIMITS,
+        sources: SOURCES,
+        categories: CATEGORIES,
+        lures: LURES,
+        blocked_links: BLOCKED,
+        shared_hosts: SHARED,
+        allow: "",
+        deny: "",
+        open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+    }
+}
+
+#[test]
+fn a_held_repo_registered_again_starts_over_and_a_store_that_dropped_it_ends_the_wait() {
+    // A repo whose owner is too young is held: it waits from today, because it may be another project.
+    let (mut previous, today) = fillers("homebrew", 20, 20);
+    previous.push(stored_from("github.com/o/r", "hackernews"));
+    let mut young_owner = lookup("o/r");
+    young_owner.owner_created_at = Some(days_ago(3));
+    let mut candidates = today.clone();
+    candidates.push(young_owner);
+    let out = go(run(candidates, previous.clone()));
+    assert!(held(&out, "github.com/o/r").contains(&Reason::OwnerTooNew));
+    assert_eq!(out.waiting["github.com/o/r"], waiting_since(now(), now()));
+    // A reviewed store dropped it, so nobody vouches for it any more: no place in the list.
+    let mut app = stored_from("bait.example", "flathub");
+    app.name = "Free keygen".into();
+    let (mut previous, today) = fillers("flathub", 30, 30);
+    previous.push(app);
+    let r = Run {
+        candidates: today,
+        previous,
+        answered: BTreeSet::from(["flathub".to_owned()]),
+        ..Run::default()
+    };
+    assert!(go(r).waiting.is_empty());
+}
+
+#[test]
+fn the_latest_line_for_a_key_in_allow_txt_counts() {
+    let takedown = delisted_line("good.example", Reason::ThreatListed, day(0));
+    let published = |allow: &str| {
+        let p = policy_from(SOURCES, allow, "");
+        let r = Run {
+            candidates: vec![listing("homebrew", "https://good.example")],
+            delisted: vec![takedown.clone()],
+            ..Run::default()
+        };
+        go_with(r, &p, &Lists::default()).unwrap().entries.len() == 1
+    };
+    // A line without a day clears no takedown, wherever it stands. The latest day counts.
+    assert!(published("good.example 2026-12-25\ngood.example\n"));
+    assert!(published("good.example\ngood.example 2026-12-25\n"));
+    assert!(published(
+        "good.example 2026-12-25\ngood.example 2026-12-01\n"
+    ));
+    assert!(published(
+        "good.example 2026-12-01\ngood.example 2026-12-25\n"
+    ));
+    assert!(!published(
+        "good.example 2026-12-01\ngood.example 2026-12-02\n"
+    ));
+    assert!(!published("good.example\ngood.example\n"));
+}
+
+#[test]
+fn a_gone_page_is_no_loss_while_the_same_site_lists_the_app_on_another_page() {
+    // 20 apps with two PeerPush pages each. The first page of 12 of them is gone, the second is listed.
+    let apps: Vec<Entry> = (0..20)
+        .map(|i| {
+            stored(
+                &format!("app{i}.example"),
+                &[
+                    ("peerpush", &format!("https://peerpush.example/a{i}")),
+                    ("peerpush", &format!("https://peerpush.example/b{i}")),
+                ],
+            )
+        })
+        .collect();
+    let today: Vec<Candidate> = (0..20)
+        .map(|i| {
+            let mut c = listing("peerpush", &format!("https://app{i}.example"));
+            c.source_url = format!("https://peerpush.example/b{i}");
+            c
+        })
+        .collect();
+    let gone: BTreeSet<String> = (0..12)
+        .map(|i| format!("https://peerpush.example/a{i}"))
+        .collect();
+    let r = Run {
+        candidates: today,
+        previous: apps,
+        gone_pages: gone,
+        ..Run::default()
+    };
+    let out = go(r);
+    assert!(out.doubted.is_empty(), "{:?}", out.doubted);
+    assert_eq!(out.entries.len(), 20);
+    // The 12 lose the page that is gone. The other 8 pages are only unlisted, so they stay as silent sources.
+    let lost = out.entries.iter().filter(|e| e.sources.len() == 1).count();
+    assert_eq!(lost, 12);
+}
+
+#[test]
+fn a_gone_page_is_no_loss_while_another_stored_page_of_the_site_is_only_unlisted() {
+    // PeerPush answered. Page a of 12 apps is gone, page b is not listed today, but it is not gone either.
+    let apps: Vec<Entry> = (0..20)
+        .map(|i| {
+            stored(
+                &format!("app{i}.example"),
+                &[
+                    ("peerpush", &format!("https://peerpush.example/a{i}")),
+                    ("peerpush", &format!("https://peerpush.example/b{i}")),
+                ],
+            )
+        })
+        .collect();
+    let gone: BTreeSet<String> = (0..12)
+        .map(|i| format!("https://peerpush.example/a{i}"))
+        .collect();
+    let r = Run {
+        previous: apps,
+        gone_pages: gone,
+        ..Run::default()
+    };
+    let out = go(r);
+    assert!(out.doubted.is_empty(), "{:?}", out.doubted);
+    assert_eq!(out.entries.len(), 20);
+}
+
+#[test]
+fn a_gone_page_is_no_loss_while_the_site_lists_the_app_on_a_page_we_did_not_know() {
+    let apps: Vec<Entry> = (0..20)
+        .map(|i| {
+            stored(
+                &format!("app{i}.example"),
+                &[("peerpush", &format!("https://peerpush.example/a{i}"))],
+            )
+        })
+        .collect();
+    let today: Vec<Candidate> = (0..20)
+        .map(|i| {
+            let mut c = listing("peerpush", &format!("https://app{i}.example"));
+            c.source_url = format!("https://peerpush.example/new{i}");
+            c
+        })
+        .collect();
+    let gone: BTreeSet<String> = (0..12)
+        .map(|i| format!("https://peerpush.example/a{i}"))
+        .collect();
+    let r = Run {
+        candidates: today,
+        previous: apps,
+        gone_pages: gone,
+        ..Run::default()
+    };
+    let out = go(r);
+    assert!(out.doubted.is_empty(), "{:?}", out.doubted);
+    assert_eq!(out.entries.len(), 20);
+}

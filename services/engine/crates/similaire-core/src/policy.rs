@@ -353,10 +353,13 @@ impl Policy {
         let blocked_links: Vec<String> = list_lines(files.blocked_links)
             .map(|l| l.to_lowercase())
             .collect();
-        let allow: HashMap<String, Option<Date>> =
-            key_lines("allow.txt", files.allow, &blocked_links, true)?
-                .into_iter()
-                .collect();
+        // Several lines for one key: the latest day counts, wherever the lines stand. A line without a day is the
+        // earliest, so an old plain line below a new dated one undoes nothing.
+        let mut allow: HashMap<String, Option<Date>> = HashMap::new();
+        for (key, day) in key_lines("allow.txt", files.allow, &blocked_links, true)? {
+            let latest = allow.entry(key).or_insert(day);
+            *latest = (*latest).max(day);
+        }
         let shared_hosts: HashSet<String> = list_lines(files.shared_hosts)
             .filter_map(|h| crate::threat::host_name(&h))
             .collect();

@@ -302,15 +302,20 @@ fn doubt_answers(
         for kind in &kinds {
             *stored.entry(kind).or_default() += 1;
         }
-        let dropped: BTreeSet<&str> = entry
-            .sources
-            .iter()
-            .zip(&states)
-            .filter(|(_, state)| **state == Standing::Dropped)
-            .map(|(source, _)| source.kind.as_str())
-            .collect();
-        for kind in dropped {
-            *missing.entry(kind).or_default() += 1;
+        // A source has lost the app when it doesn't name it at all today and none of its stored pages is silent. One
+        // gone page is no loss while the same site lists the app on another page.
+        for kind in &kinds {
+            let pages = || {
+                entry
+                    .sources
+                    .iter()
+                    .zip(&states)
+                    .filter(|(source, _)| source.kind == *kind)
+            };
+            let all_dropped = pages().all(|(_, state)| *state == Standing::Dropped);
+            if all_dropped && !named.sources.contains(&(entry.key.as_str(), *kind)) {
+                *missing.entry(kind).or_default() += 1;
+            }
         }
     }
     missing
@@ -524,6 +529,7 @@ fn last_look(
             published: true,
             name: Some(entry.name.clone()),
             tagline: entry.tagline.clone(),
+            lead: None,
         };
         let judged = judge(&group, &known, cx.policy, cx.threats, cx.now);
         (judged.reasons, judged.gone_hosts)
@@ -573,6 +579,7 @@ fn decide(
             published: kept.is_some() && !stored.lost_its_reviewed_sources(cx.policy),
             name: Some(stored.entry.name.clone()),
             tagline: stored.entry.tagline.clone(),
+            lead: stored.entry.sources.first().cloned(),
         },
         (None, Some(waiting)) => Known {
             first_seen: Some(waiting.first_seen),
@@ -937,7 +944,9 @@ fn find_left(
     (left, by_source)
 }
 
-/// The apps that left without a reason and may wait, each with the day it was first seen.
+/// The apps that left and may wait, each with the day it was first seen: those that no source lists any more, and those
+/// that are held today for another reason. One day with a wrong phrase in lures.txt must not cost an undated app a
+/// month. A held `github.com/` app starts from today, because its repo may have been registered again.
 fn leavers_that_wait(
     left: &[Left],
     stored: &BTreeMap<&str, Stored>,
@@ -946,14 +955,18 @@ fn leavers_that_wait(
     now: Timestamp,
 ) -> Vec<(String, Waiting)> {
     left.iter()
-        .filter(|l| l.reasons.is_empty())
-        .filter_map(|l| stored.get(l.key.as_str()))
-        .filter(|s| s.may_wait(policy, gone_pages))
-        .map(|s| {
+        .filter_map(|l| stored.get(l.key.as_str()).map(|s| (l, s)))
+        .filter(|(_, s)| s.may_wait(policy, gone_pages))
+        .map(|(l, s)| {
+            let held_repo = !l.reasons.is_empty() && l.key.starts_with("github.com/");
             (
                 s.entry.key.clone(),
                 Waiting {
-                    first_seen: s.entry.first_seen_at,
+                    first_seen: if held_repo {
+                        now
+                    } else {
+                        s.entry.first_seen_at
+                    },
                     last_seen: now,
                 },
             )

@@ -72,6 +72,8 @@ pub struct Known {
     /// The name and tagline the catalog has for it. While anyone still says them, nobody else's words lead.
     pub name: Option<String>,
     pub tagline: Option<String>,
+    /// The page the name and tagline came from: the first of the entry's `sources`.
+    pub lead: Option<SourceRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -415,8 +417,8 @@ fn key_reasons(
 /// Picks who leads and says what is wrong with the text.
 ///
 /// With speakers the most trusted one leads and every speaker's text is checked. Without one, every listing is open to
-/// anyone, so the lead is a clean listing: first from a source that many people edit, then one that says the stored
-/// name and tagline, then one that says the stored name, then the oldest dated one and the undated ones last. Ties go
+/// anyone, so the lead is a clean listing: first from a source that many people edit, then the page that led last
+/// time, then one that says the stored name and tagline, then one that says the stored name, then the oldest dated one and the undated ones last. Ties go
 /// to the more trusted source. So nobody can rename an app on a day its own source is quiet, or with a page that
 /// claims an older date. A cleared key never makes a listing lead while a clean one exists. When nobody is
 /// clean the most trusted listing's problems are the reasons.
@@ -456,12 +458,21 @@ fn choose_lead<'l, 'a>(
                 .is_some_and(|x| &clean_line(x, max_tagline) == t)
         })
     };
+    // The page that led last time, itself or its stand-in, keeps leading while it is listed or silent. A copy of its
+    // words can't take the lead, and the maker can still change them on their own page.
+    let led_before = |l: &Listing| {
+        known
+            .lead
+            .as_ref()
+            .is_some_and(|s| s.kind == l.c.source && s.url == l.c.source_url)
+    };
     let clean = judged
         .iter()
         .filter(|(_, r)| r.is_empty())
         .min_by_key(|(l, _)| {
             (
                 !policy.is_edited_by_many(&l.c.source),
+                !led_before(l),
                 !(says_name(l) && says_tagline(l)),
                 !says_name(l),
                 l.c.created_at.is_none(),
@@ -630,7 +641,7 @@ fn build_entry(
         speakers.iter().any(|l| l.c.archived)
     };
 
-    let sources = kept_sources(listings);
+    let sources = kept_sources(listings, lead);
 
     Entry {
         id: entry_id(key),
@@ -662,7 +673,7 @@ fn build_entry(
 /// the app was listed. At most `MAX_SOURCES` places: the oldest listing of each source comes first, then the second
 /// oldest of each, and so on. The next run reads this list as its memory of who lists the app, so twenty new pages
 /// must not push the real source out.
-fn kept_sources(listings: &[Listing]) -> Vec<SourceRef> {
+fn kept_sources(listings: &[Listing], lead: &Listing) -> Vec<SourceRef> {
     let mut listed: Vec<&Listing> = listings.iter().filter(|l| !l.c.lookup).collect();
     listed.sort_by_key(|l| {
         (
@@ -684,9 +695,19 @@ fn kept_sources(listings: &[Listing]) -> Vec<SourceRef> {
         *place += 1;
     }
     by_age.sort_unstable();
+    // The page the name comes from always keeps its place, and comes first. A looked-up record is never in the list.
+    let lead_at = listed
+        .iter()
+        .position(|l| l.c.source == lead.c.source && l.c.source_url == lead.c.source_url);
     by_age.truncate(MAX_SOURCES);
+    if let Some(at) = lead_at
+        && !by_age.iter().any(|(_, position)| *position == at)
+    {
+        by_age.pop();
+        by_age.push((0, at));
+    }
     let mut kept: Vec<usize> = by_age.into_iter().map(|(_, position)| position).collect();
-    kept.sort_unstable();
+    kept.sort_unstable_by_key(|position| (Some(*position) != lead_at, *position));
     kept.into_iter()
         .filter_map(|i| listed.get(i))
         .map(|l| SourceRef {

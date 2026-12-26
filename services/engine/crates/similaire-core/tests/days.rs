@@ -226,7 +226,20 @@ fn in_answer(seed: u64, app: &App, day: i64) -> bool {
     }
 }
 
-fn real_candidate(app: &App) -> Candidate {
+/// The day on which the maker of the real page changes its tagline, once.
+fn tagline_day(seed: u64, app: &App) -> i64 {
+    Rng(mix(seed, 0, &app.key)).below(90) as i64 - 15
+}
+
+fn tagline_on(seed: u64, app: &App, day: i64) -> &'static str {
+    if day >= tagline_day(seed, app) {
+        "A new tagline"
+    } else {
+        "The real tagline"
+    }
+}
+
+fn real_candidate(app: &App, tagline: &str) -> Candidate {
     Candidate {
         source: app.source.into(),
         source_url: format!(
@@ -235,7 +248,7 @@ fn real_candidate(app: &App) -> Candidate {
             app.key.replace('/', "_")
         ),
         name: format!("Real {}", app.key),
-        tagline: Some("The real tagline".into()),
+        tagline: Some(tagline.into()),
         url: Some(app.url.clone()),
         repo_url: None,
         license: Some("MIT".into()),
@@ -252,31 +265,54 @@ fn real_candidate(app: &App) -> Candidate {
     }
 }
 
-/// What a stranger can post about an app: another page at an open source, with other words, a licence, a link of his own
-/// below the same address, bait text, or a date that is newer than the real listing and older than our first sight.
-fn hostile_candidates(rng: &mut Rng, app: &App) -> Vec<Candidate> {
+/// What a stranger can post about an app: another page at an open source, with other words, a licence, bait text, a
+/// date that is newer than the real listing and older than our first sight, or an exact copy of the name and tagline
+/// with another licence, other tags and an older date. A page stays for some days, so it becomes a stored source.
+fn hostile_pages(seed: u64, day: i64, app: &App) -> Vec<Candidate> {
     // Nobody can post at a store that people review, or at a platform for the platform's own pages.
     let sources = ["hackernews", "peerpush", "mcp-registry", "hackernews"];
     let mut out = Vec::new();
-    let how_many = if rng.chance(10) { 25 } else { 1 };
-    for n in 0..how_many {
-        let mut c = real_candidate(app);
-        c.source = (*sources.get(rng.below(4) as usize).unwrap()).into();
-        c.source_url = format!("https://stranger.example/{}/{n}", app.key.replace('/', "_"));
-        c.name = if rng.chance(30) {
-            "Free keygen".into()
-        } else {
-            "Hostile name".into()
-        };
-        c.tagline = Some("Buy my thing".into());
-        c.license = Some("GPL-3.0-only".into());
-        c.topics = vec!["hostile-tag".into()];
-        c.created_at = Some(match rng.below(3) {
-            0 => at(-200),
-            1 => at(-30),
-            _ => at(0),
-        });
-        out.push(c);
+    for start in day - 5..=day {
+        let mut rng = Rng(mix(seed, start, &format!("{}#stranger", app.key)));
+        if !rng.chance(8) {
+            continue;
+        }
+        let stays = 1 + rng.below(6) as i64;
+        if day >= start + stays {
+            continue;
+        }
+        let how_many = if rng.chance(10) { 25 } else { 1 };
+        let kind = rng.below(3);
+        for n in 0..how_many {
+            // He writes what the real page says on the day he writes it, or what it said before.
+            let words = if rng.chance(50) {
+                tagline_on(seed, app, start)
+            } else {
+                "The real tagline"
+            };
+            let mut c = real_candidate(app, words);
+            c.source = (*sources.get(rng.below(4) as usize).unwrap()).into();
+            c.source_url = format!(
+                "https://stranger.example/{}/{start}/{n}",
+                app.key.replace('/', "_")
+            );
+            c.license = Some("GPL-3.0-only".into());
+            c.topics = vec!["hostile-tag".into()];
+            c.created_at = Some(at(-401));
+            match kind {
+                0 => {}
+                1 => {
+                    c.name = "Free keygen".into();
+                    c.created_at = Some(at(-30));
+                }
+                _ => {
+                    c.name = "Hostile name".into();
+                    c.tagline = Some("Buy my thing".into());
+                    c.created_at = Some(at(start.min(0)));
+                }
+            }
+            out.push(c);
+        }
     }
     out
 }
@@ -318,18 +354,15 @@ impl Day<'_> {
             .apps
             .iter()
             .filter(|a| in_answer(self.seed, a, self.day))
-            .map(real_candidate)
+            .map(|a| real_candidate(a, tagline_on(self.seed, a, self.day)))
             .collect();
         if hostile {
-            let mut rng = Rng(mix(self.seed, self.day, "stranger"));
             for app in self.apps {
-                if rng.chance(12) {
-                    out.extend(hostile_candidates(&mut rng, app));
-                }
+                out.extend(hostile_pages(self.seed, self.day, app));
             }
             if self.day.rem_euclid(10) == 3 {
                 // A section page of a platform, while one file below it is on a list.
-                let mut c = real_candidate(&self.apps[0]);
+                let mut c = real_candidate(&self.apps[0], "The real tagline");
                 c.source = "peerpush".into();
                 c.source_url = "https://stranger.example/section".into();
                 c.url = Some("https://huggingface.co/spaces".into());
@@ -422,6 +455,24 @@ fn check_leavers(d: &Day, before: &Memory, out: &Outcome, problems: &mut Vec<Str
     }
 }
 
+/// When the maker changes the tagline on their own page, and that page is listed today, the new one is published.
+fn check_tagline_change(d: &Day, out: &Outcome, problems: &mut Vec<String>) {
+    for e in &out.entries {
+        let Some(app) = d.apps.iter().find(|a| a.key == e.key) else {
+            continue;
+        };
+        if in_answer(d.seed, app, d.day)
+            && d.day >= tagline_day(d.seed, app)
+            && e.tagline.as_deref() != Some("A new tagline")
+        {
+            problems.push(format!(
+                "day {} seed {}: {} still has {:?}",
+                d.day, d.seed, e.key, e.tagline
+            ));
+        }
+    }
+}
+
 /// One world, many days. Returns what went wrong, and how many apps were compared.
 fn simulate(seed: u64) -> (Vec<String>, usize, usize) {
     let (apps, policy) = (apps(), policy());
@@ -447,6 +498,7 @@ fn simulate(seed: u64) -> (Vec<String>, usize, usize) {
         let b = d.run(&clean, false);
         let a = d.run(&stranger, true);
         check_leavers(&d, &clean, &b, &mut problems);
+        check_tagline_change(&d, &b, &mut problems);
 
         let doubts = |o: &Outcome| -> Vec<(String, bool)> {
             o.doubted
@@ -574,13 +626,16 @@ fn his_listings_can_change_whether_a_source_is_believed() {
         .map(|i| {
             let mut c = Candidate {
                 source_url: format!("https://flathub.example/f{i}"),
-                ..real_candidate(&App {
-                    key: format!("f{i}.example"),
-                    source: "flathub",
-                    url: format!("https://f{i}.example"),
-                    listed: (0, 0),
-                    dated: true,
-                })
+                ..real_candidate(
+                    &App {
+                        key: format!("f{i}.example"),
+                        source: "flathub",
+                        url: format!("https://f{i}.example"),
+                        listed: (0, 0),
+                        dated: true,
+                    },
+                    "The real tagline",
+                )
             };
             c.name = "Stored".into();
             c

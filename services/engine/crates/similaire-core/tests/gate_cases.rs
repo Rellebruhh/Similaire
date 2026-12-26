@@ -800,7 +800,7 @@ fn name_and_tagline_come_from_the_most_trusted_source_in_any_input_order() {
 }
 
 #[test]
-fn within_one_source_the_oldest_listing_names_the_app_and_the_newest_is_listed_first() {
+fn within_one_source_the_oldest_listing_names_the_app_and_is_listed_first() {
     let e = env();
     let mut old = homepage();
     old.name = "Old post".into();
@@ -812,8 +812,9 @@ fn within_one_source_the_oldest_listing_names_the_app_and_the_newest_is_listed_f
     new.source_url = "https://news.example/new".into();
     let entry = entry_json(&e, &[old, new]);
     assert_eq!(entry["name"], "Old post");
-    assert_eq!(entry["sources"][0]["url"], "https://news.example/new");
-    assert_eq!(entry["sources"][1]["url"], "https://news.example/old");
+    // The page the name comes from is first. The others follow, newest first.
+    assert_eq!(entry["sources"][0]["url"], "https://news.example/old");
+    assert_eq!(entry["sources"][1]["url"], "https://news.example/new");
 }
 
 #[test]
@@ -2724,4 +2725,38 @@ fn a_stored_licence_that_is_no_longer_open_is_dropped() {
     record.license = Some("Freeware".into());
     assert_eq!(entry_json(&e, &[c])["license"], Value::Null);
     assert_eq!(entry_json(&e, &[record])["license"], Value::Null);
+}
+
+#[test]
+fn the_page_that_led_last_time_keeps_leading_and_comes_first() {
+    let e = env();
+    let mut led = listing("hackernews", "https://good.example/");
+    led.source_url = "https://news.example/led".into();
+    led.name = "Good".into();
+    led.tagline = Some("Old tagline".into());
+    led.created_at = at("2025-06-01");
+    // A copy of its words, older, from a source that ranks higher.
+    let mut copy = listing("peerpush", "https://good.example/");
+    copy.name = "Good".into();
+    copy.tagline = Some("Old tagline".into());
+    copy.license = Some("GPL-3.0-only".into());
+    copy.created_at = at("2020-01-01");
+    let known = |lead: Option<(&str, &str)>| Known {
+        name: Some("Good".into()),
+        tagline: Some("Old tagline".into()),
+        lead: lead.map(|(kind, url)| similaire_core::SourceRef {
+            kind: kind.into(),
+            url: url.into(),
+        }),
+        published: true,
+        ..Known::default()
+    };
+    let with = |k: &Known| judge_in(&e, &[copy.clone(), led.clone()], k).entry.unwrap();
+    let kept = with(&known(Some(("hackernews", "https://news.example/led"))));
+    assert_eq!(kept.license, None);
+    assert_eq!(kept.sources[0].url, "https://news.example/led");
+    // Nobody led before: the copy is older and leads.
+    let first = with(&known(None));
+    assert_eq!(first.license.as_deref(), Some("GPL-3.0-only"));
+    assert_eq!(first.sources[0].kind, "peerpush");
 }
