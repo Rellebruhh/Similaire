@@ -60,6 +60,10 @@ type Page struct {
 	// GoneSince is set when the page was taken down. The page then stays in the state without a candidate, and Pages
 	// lists it as gone on every run.
 	GoneSince *time.Time `json:"gone_since,omitempty"`
+	// NotBefore is the last complete reading of the sitemap that did not have this address (or did not have it any more,
+	// for a page that was gone and came back). The page can not be older than that, whatever its author wrote. A page
+	// that waits for its turn is in the state with this and nothing else, so that it is not lost.
+	NotBefore *time.Time `json:"not_before,omitempty"`
 }
 
 // pageStats are the numbers of one run, for the report. They are not part of the result.
@@ -72,6 +76,8 @@ type pageStats struct {
 	NoApp         int // pages without app data
 	Requests      int
 	Failed        int
+	Waiting       int // addresses of the sitemap that are new in the state and were not read today
+	Raised        int // dates that were raised to not_before
 	GoneToday     int
 	SitemapParts  int
 	SitemapFailed int
@@ -103,29 +109,60 @@ type pageRun struct {
 	started   bool
 	lastStart time.Time
 
-	state     map[string]*Page // by launchKey
-	lastmods  map[string]*time.Time
-	inSitemap map[string]bool
-	stats     pageStats
+	state map[string]*Page // by launchKey
+
+	// sitemapKey names the one line of the state that is no page: it holds when the whole sitemap was last read.
+	sitemapKey string
+	sitemapURL string
+	// prevComplete is the last complete reading before this run, and lineAt the one that the state will hold after it.
+	prevComplete *time.Time
+	lineAt       *time.Time
+	lastmods     map[string]*time.Time
+	inSitemap    map[string]bool
+	stats        pageStats
 }
 
 func readPages(ctx context.Context, c *safehttp.Client, s Source, l Limits, known []Page, now time.Time) ([]Page, []string, pageStats, error) {
 	r := &pageRun{c: c, s: s, l: l, now: now, state: map[string]*Page{}, lastmods: map[string]*time.Time{}}
 	r.interval = time.Duration(l.PageIntervalSeconds) * time.Second
+	setupErr := r.setup()
 	for _, p := range known {
-		k := launchKey(p.URL)
-		if old, ok := r.state[k]; ok && !p.ReadAt.After(old.ReadAt) {
-			continue
-		}
-		q := fitPage(p, now)
-		r.state[k] = &q
+		r.ingest(p)
 	}
-	if err := r.setup(); err != nil {
-		return r.result(), r.goneList(), r.stats, err
+	r.lineAt = r.prevComplete
+	if setupErr != nil {
+		return r.result(), r.goneList(), r.stats, setupErr
 	}
 	var errs []error
 	errs = append(errs, r.work(ctx)...)
 	return r.result(), r.goneList(), r.stats, errors.Join(errs...)
+}
+
+// ingest takes a page of the state. The line of the sitemap is no page: of several, the latest time counts. Of two
+// entries for one address, the one that was read later stays.
+func (r *pageRun) ingest(p Page) {
+	k := launchKey(p.URL)
+	if k == r.sitemapKey && r.sitemapKey != "" {
+		if t := cleanTime(&p.ReadAt, r.now); t != nil && (r.prevComplete == nil || t.After(*r.prevComplete)) {
+			r.prevComplete = t
+		}
+		return
+	}
+	if old, ok := r.state[k]; ok && !p.ReadAt.After(old.ReadAt) {
+		return
+	}
+	q := fitPage(p, r.now)
+	r.state[k] = &q
+}
+
+// cleanTime is a time of the state in whole seconds and UTC, or nil when it is zero, before 1970 or more than a day
+// after now: a time that the state should never hold is no time.
+func cleanTime(t *time.Time, now time.Time) *time.Time {
+	if t == nil || t.IsZero() || t.Before(time.Unix(0, 0)) || t.After(now.Add(24*time.Hour)) {
+		return nil
+	}
+	w := t.UTC().Truncate(time.Second)
+	return &w
 }
 
 // fitPage copies a page, and its candidate, and makes the candidate fit the gate. Whatever was written to the state file
@@ -139,6 +176,7 @@ func fitPage(p Page, now time.Time) Page {
 		g := *p.GoneSince
 		p.GoneSince = &g
 	}
+	p.NotBefore = cleanTime(p.NotBefore, now)
 	return p
 }
 
@@ -174,6 +212,7 @@ func (r *pageRun) setup() error {
 		return fmt.Errorf("%s: the address of the sitemap in policy/sources.json is not an https address", r.name())
 	}
 	r.host = strings.ToLower(u.Hostname())
+	r.sitemapURL, r.sitemapKey = addr, launchKey(addr)
 	return nil
 }
 
@@ -226,6 +265,8 @@ func (r *pageRun) work(ctx context.Context) []error {
 	}
 	if complete {
 		r.markDeparted()
+		now := r.now.UTC().Truncate(time.Second)
+		r.lineAt = &now
 	}
 	if err := r.readQueue(ctx, r.queue(entries)); err != nil {
 		errs = append(errs, err...)
@@ -336,6 +377,12 @@ func (r *pageRun) readSitemaps(ctx context.Context) (entries []sitemapEntry, com
 		return nil, false, errors.Join(errs...)
 	}
 	for k, e := range best {
+		if r.state[k] == nil {
+			// New to us: it is in the state from now on, and if a complete reading came before, it was not in it, so the
+			// page is not older than that reading.
+			r.state[k] = &Page{URL: e.URL, NotBefore: copyTime(r.prevComplete)}
+			r.stats.Waiting++
+		}
 		r.lastmods[k] = e.Lastmod
 		if r.robots.allows(requestURI(e.URL)) {
 			entries = append(entries, e)
@@ -347,6 +394,14 @@ func (r *pageRun) readSitemaps(ctx context.Context) (entries []sitemapEntry, com
 	}
 	r.inSitemap = inMap
 	return entries, complete, errors.Join(errs...)
+}
+
+func copyTime(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	c := *t
+	return &c
 }
 
 // readChild fetches one file of a sitemap index. It says false when the file can not be used: the address is not on the
@@ -396,9 +451,14 @@ func newer(a, b sitemapEntry) bool {
 // was read.
 func (r *pageRun) markDeparted() {
 	for k, p := range r.state {
-		if p.GoneSince == nil && !r.inSitemap[k] {
-			r.setGone(p, false)
+		if p.GoneSince != nil || r.inSitemap[k] {
+			continue
 		}
+		if p.ReadAt.IsZero() {
+			delete(r.state, k) // it waited and never was a listing: nothing is gone
+			continue
+		}
+		r.setGone(p, false)
 	}
 }
 
@@ -423,7 +483,7 @@ func (r *pageRun) queue(entries []sitemapEntry) []sitemapEntry {
 	for _, e := range entries {
 		p := r.state[launchKey(e.URL)]
 		switch {
-		case p == nil || p.GoneSince != nil:
+		case p == nil || p.GoneSince != nil || p.ReadAt.IsZero():
 			unread = append(unread, e)
 		case r.now.Sub(p.ReadAt) > refresh:
 			due = append(due, e)
@@ -527,7 +587,7 @@ func (r *pageRun) take(e sitemapEntry, reply *safehttp.Reply) {
 	r.stats.Read++
 	key := launchKey(target)
 	old := r.state[key]
-	page := &Page{URL: target, ReadAt: r.now}
+	page := &Page{URL: target, ReadAt: r.now, NotBefore: r.notBefore(old)}
 	cand := appData(reply.Body, target)
 	if cand == nil {
 		r.stats.NoApp++
@@ -545,6 +605,12 @@ func (r *pageRun) take(e sitemapEntry, reply *safehttp.Reply) {
 		return
 	}
 	c := out[0]
+	if nb := page.NotBefore; nb != nil && c.CreatedAt != nil && nb.After(*c.CreatedAt) {
+		// Whatever the page says, it was not there at the last complete reading before it appeared. A page without a date
+		// stays without one.
+		c.CreatedAt = copyTime(nb)
+		r.stats.Raised++
+	}
 	if old != nil && old.Candidate != nil && linksDiffer(*old.Candidate, c) {
 		// The link changed since the last reading: an old, trusted page could have been pointed at something new.
 		c.CreatedAt = nil
@@ -561,6 +627,22 @@ func (r *pageRun) take(e sitemapEntry, reply *safehttp.Reply) {
 	r.state[key] = page
 }
 
+// notBefore is the earliest time a page may claim to be from. A page that is in the state keeps what it has. An address
+// that the state does not know, and a page that was gone and comes back, are new: they were not in the sitemap at the
+// last complete reading before this run. Without such a reading (the first run) there is nothing to start from.
+func (r *pageRun) notBefore(old *Page) *time.Time {
+	var nb *time.Time
+	if old != nil {
+		nb = old.NotBefore
+	}
+	if old == nil || old.GoneSince != nil {
+		if r.prevComplete != nil && (nb == nil || r.prevComplete.After(*nb)) {
+			nb = r.prevComplete
+		}
+	}
+	return copyTime(nb)
+}
+
 // linksDiffer says whether two readings of a page name different links, in url or in repo_url.
 func linksDiffer(a, b Candidate) bool {
 	return sameLink(Candidate{URL: a.URL}) != sameLink(Candidate{URL: b.URL}) ||
@@ -572,6 +654,9 @@ func (r *pageRun) result() []Page {
 	out := make([]Page, 0, len(r.state))
 	for _, p := range r.state {
 		out = append(out, fitPage(*p, r.now))
+	}
+	if r.lineAt != nil {
+		out = append(out, Page{URL: r.sitemapURL, ReadAt: *r.lineAt})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].URL < out[j].URL })
 	return out

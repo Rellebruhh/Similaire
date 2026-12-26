@@ -180,7 +180,33 @@ func (s *lsSite) runWith(ctx context.Context, l Limits, known ...Page) lsRun {
 	return lsRun{p, g, err}
 }
 
+// isLine says whether a page is the line of the state that holds when the whole sitemap was last read.
+func isLine(p Page) bool { return p.URL == lsURL("/sitemap.xml") }
+
+// real lists the pages that were read or are gone: not the line of the sitemap and not the addresses that wait.
+func (r lsRun) real() []Page {
+	var out []Page
+	for _, p := range r.pages {
+		if !isLine(p) && (!p.ReadAt.IsZero() || p.GoneSince != nil) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// page is a page that was read or is gone, or nil.
 func (r lsRun) page(path string) *Page {
+	for _, p := range r.real() {
+		if p.URL == lsURL(path) {
+			q := p
+			return &q
+		}
+	}
+	return nil
+}
+
+// entry is whatever the state holds for an address, also one that waits.
+func (r lsRun) entry(path string) *Page {
 	for i := range r.pages {
 		if r.pages[i].URL == lsURL(path) {
 			return &r.pages[i]
@@ -189,9 +215,12 @@ func (r lsRun) page(path string) *Page {
 	return nil
 }
 
+// line is the time the whole sitemap was last read, or nil.
+func (r lsRun) line() *Page { return r.entry("/sitemap.xml") }
+
 func (r lsRun) urls() []string {
 	var out []string
-	for _, p := range r.pages {
+	for _, p := range r.real() {
 		out = append(out, strings.TrimPrefix(p.URL, "https://"+lsHost))
 	}
 	return out
@@ -461,8 +490,8 @@ func TestDailyLimitAndPace(t *testing.T) {
 	if len(hits) != 3000 {
 		t.Fatalf("%d page requests, want 3000", len(hits))
 	}
-	if len(got.pages) != 3000 {
-		t.Errorf("%d pages, want 3000", len(got.pages))
+	if len(got.real()) != 3000 {
+		t.Errorf("%d pages, want 3000", len(got.real()))
 	}
 	// One a second on the fake clock: every request, also the first page after robots.txt and the sitemap.
 	all := make([]lsHit, 0, len(s.hits))
@@ -1017,8 +1046,8 @@ func TestBrokenSitemapPartTakesNothingDown(t *testing.T) {
 		if got.page("/p/z") == nil || got.page("/p/z").GoneSince != nil {
 			t.Errorf("z: %+v", got.page("/p/z"))
 		}
-		if len(got.pages) != 51 {
-			t.Errorf("%d pages", len(got.pages))
+		if len(got.real()) != 51 {
+			t.Errorf("%d pages", len(got.real()))
 		}
 	})
 	t.Run("exactly 50 parts are a whole sitemap", func(t *testing.T) {
@@ -1072,8 +1101,8 @@ func TestSitemapEntriesAreChecked(t *testing.T) {
 	if want := []string{"/p/A", "/p/ok"}; !reflect.DeepEqual(s.paths("/p/"), want) {
 		t.Errorf("read %v, want %v", s.paths("/p/"), want)
 	}
-	if len(got.pages) != 2 {
-		t.Errorf("%d pages: %v", len(got.pages), got.urls())
+	if len(got.real()) != 2 {
+		t.Errorf("%d pages: %v", len(got.real()), got.urls())
 	}
 }
 
@@ -1205,8 +1234,8 @@ func TestFormatChangeIsNamed(t *testing.T) {
 	}
 	got := read(t, 9, 11)
 	isErr(t, got.err, errFormatChanged)
-	if len(got.pages) != 20 {
-		t.Errorf("%d pages: the results still count", len(got.pages))
+	if len(got.real()) != 20 {
+		t.Errorf("%d pages: the results still count", len(got.real()))
 	}
 	withApp := 0
 	for _, p := range got.pages {
@@ -1462,10 +1491,10 @@ func TestPagesOnTheFourSites(t *testing.T) {
 				}
 			}), tc.host)
 			pages, gone, err := Pages(t.Context(), c, src, l, nil, clock.Now())
-			if err != nil || len(gone) != 0 || len(pages) != 1 {
+			if err != nil || len(gone) != 0 || len(withApp(pages)) != 1 {
 				t.Fatalf("err %v, gone %v, %d pages", err, gone, len(pages))
 			}
-			cand := pages[0].Candidate
+			cand := withApp(pages)[0].Candidate
 			if cand == nil || cand.Source != tc.name || cand.Name == "" || cand.Tagline == nil || lsDeref(cand.URL) != tc.link || cand.CreatedAt == nil {
 				t.Fatalf("candidate %+v", cand)
 			}
@@ -1498,4 +1527,15 @@ func TestLimitsAreTheOnesOfTheRulings(t *testing.T) {
 	if maxNameRunes != 200 || maxDescriptionRunes != 2000 || maxTopics != 50 || maxCrawlDelay != 5*time.Minute {
 		t.Errorf("text limits: %d %d %d", maxNameRunes, maxDescriptionRunes, maxTopics)
 	}
+}
+
+// withApp are the pages of a state that hold an app.
+func withApp(pages []Page) []Page {
+	var out []Page
+	for _, p := range pages {
+		if p.Candidate != nil {
+			out = append(out, p)
+		}
+	}
+	return out
 }
