@@ -1,0 +1,143 @@
+{
+ "data": {
+  "rateLimit": {
+   "cost": 1,
+   "remaining": 4910,
+   "resetAt": "2026-12-26T12:43:24Z"
+  },
+  "search": {
+   "pageInfo": {
+    "hasNextPage": true,
+    "endCursor": "Y3Vyc29yOjM="
+   },
+   "nodes": [
+    {
+     "nameWithOwner": "asgeirtj/system_prompts_leaks",
+     "description": "Leaked system prompts of ChatGPT, Claude, Gemini and more. The hidden system pro",
+     "homepageUrl": "",
+     "isArchived": false,
+     "isDisabled": false,
+     "isPrivate": false,
+     "pushedAt": "2026-12-26T04:20:17Z",
+     "createdAt": "2025-05-03T02:43:56Z",
+     "stargazerCount": 75353,
+     "licenseInfo": {
+      "spdxId": "CC0-1.0"
+     },
+     "repositoryTopics": {
+      "nodes": [
+       {
+        "topic": {
+         "name": "ai"
+        }
+       },
+       {
+        "topic": {
+         "name": "anthropic"
+        }
+       },
+       {
+        "topic": {
+         "name": "chatbot"
+        }
+       },
+       {
+        "topic": {
+         "name": "chatgpt"
+        }
+       }
+      ]
+     },
+     "owner": {
+      "__typename": "User",
+      "createdAt": "2017-04-13T19:48:33Z"
+     }
+    },
+    {
+     "nameWithOwner": "xtekky/gpt4free",
+     "description": "The official gpt4free repository | various collection of powerful language model",
+     "homepageUrl": "https://t.me/g4f_channel",
+     "isArchived": false,
+     "isDisabled": false,
+     "isPrivate": false,
+     "pushedAt": "2026-12-26T12:02:32Z",
+     "createdAt": "2023-03-29T17:00:43Z",
+     "stargazerCount": 67260,
+     "licenseInfo": {
+      "spdxId": "GPL-3.0"
+     },
+     "repositoryTopics": {
+      "nodes": [
+       {
+        "topic": {
+         "name": "chatgpt"
+        }
+       },
+       {
+        "topic": {
+         "name": "chatgpt-4"
+        }
+       },
+       {
+        "topic": {
+         "name": "chatgpt4"
+        }
+       },
+       {
+        "topic": {
+         "name": "gpt"
+        }
+       }
+      ]
+     },
+     "owner": {
+      "__typename": "User",
+      "createdAt": "2022-01-28T19:10:58Z"
+     }
+    },
+    {
+     "nameWithOwner": "HKUDS/nanobot",
+     "description": "Your lightweight open-source personal agent.",
+     "homepageUrl": "https://nanobot.wiki",
+     "isArchived": false,
+     "isDisabled": false,
+     "isPrivate": false,
+     "pushedAt": "2026-12-26T10:21:19Z",
+     "createdAt": "2026-02-01T07:16:15Z",
+     "stargazerCount": 51014,
+     "licenseInfo": {
+      "spdxId": "MIT"
+     },
+     "repositoryTopics": {
+      "nodes": [
+       {
+        "topic": {
+         "name": "ai-agent"
+        }
+       },
+       {
+        "topic": {
+         "name": "ai-agents"
+        }
+       },
+       {
+        "topic": {
+         "name": "openclaw"
+        }
+       },
+       {
+        "topic": {
+         "name": "agent-framework"
+        }
+       }
+      ]
+     },
+     "owner": {
+      "__typename": "Organization",
+      "createdAt": "2022-11-14T08:19:56Z"
+     }
+    }
+   ]
+  }
+ }
+}

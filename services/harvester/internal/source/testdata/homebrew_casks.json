@@ -1,0 +1,122 @@
+[
+ {
+  "token": "0-ad",
+  "name": [
+   "0 A.D."
+  ],
+  "desc": "Real-time strategy game",
+  "homepage": "https://play0ad.com/",
+  "deprecated": false,
+  "disabled": false
+ },
+ {
+  "token": "1password-cli",
+  "name": [
+   "1Password CLI"
+  ],
+  "desc": "Command-line interface for 1Password",
+  "homepage": "https://developer.1password.com/docs/cli",
+  "deprecated": false,
+  "disabled": false
+ },
+ {
+  "token": "1password-cli@beta",
+  "name": [
+   "1Password CLI"
+  ],
+  "desc": "Command-line helper for the 1Password password manager",
+  "homepage": "https://developer.1password.com/docs/cli",
+  "deprecated": false,
+  "disabled": false
+ },
+ {
+  "token": "3dgenceslicer",
+  "name": [
+   "3DGence Slicer"
+  ],
+  "desc": "Prepare files for 3D printing based on CAD models for 3DGence printers",
+  "homepage": "https://3dgence.com/",
+  "deprecated": false,
+  "disabled": true
+ },
+ {
+  "token": "after-dark-classic",
+  "name": [
+   "After Dark Classic Set"
+  ],
+  "desc": "Classic After Dark screensaver set",
+  "homepage": "https://en.infinisys.co.jp/product/afterdarkclassicset/index.shtml",
+  "deprecated": true,
+  "disabled": false
+ },
+ {
+  "token": "easyfind",
+  "name": [
+   "EasyFind"
+  ],
+  "desc": "Find files, folders, or contents in any file",
+  "homepage": "https://www.devontechnologies.com/apps/freeware",
+  "deprecated": false,
+  "disabled": false
+ },
+ {
+  "token": "firefox",
+  "name": [
+   "Mozilla Firefox"
+  ],
+  "desc": "Web browser",
+  "homepage": "https://www.mozilla.org/firefox/",
+  "deprecated": false,
+  "disabled": false
+ },
+ {
+  "token": "firefox@beta",
+  "name": [
+   "Mozilla Firefox Beta"
+  ],
+  "desc": "Web browser",
+  "homepage": "https://www.mozilla.org/firefox/channel/desktop/#beta",
+  "deprecated": false,
+  "disabled": false
+ },
+ {
+  "token": "firefox@nightly",
+  "name": [
+   "Mozilla Firefox Nightly"
+  ],
+  "desc": "Web browser",
+  "homepage": "https://www.mozilla.org/firefox/channel/desktop/#nightly",
+  "deprecated": false,
+  "disabled": false
+ },
+ {
+  "token": "font-0xproto",
+  "name": [
+   "0xProto"
+  ],
+  "desc": "Monospaced programming font with distinct letterforms for similar characters",
+  "homepage": "https://github.com/0xType/0xProto",
+  "deprecated": false,
+  "disabled": false
+ },
+ {
+  "token": "packages",
+  "name": [
+   "Packages"
+  ],
+  "desc": "Integrated packaging environment",
+  "homepage": "http://s.sudre.free.fr/Software/Packages/about.html",
+  "deprecated": false,
+  "disabled": false
+ },
+ {
+  "token": "wordservice",
+  "name": [
+   "WordService"
+  ],
+  "desc": "Tool that provides commands for working with selected text",
+  "homepage": "https://www.devontechnologies.com/apps/freeware",
+  "deprecated": false,
+  "disabled": false
+ }
+]

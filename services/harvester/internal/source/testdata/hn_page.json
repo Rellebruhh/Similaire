@@ -1,0 +1,29 @@
+{
+ "hits": [
+  {
+   "objectID": "51059526",
+   "title": "Show HN: Touch screens for Home Assistant – esphome / lvgl",
+   "url": "https://github.com/MaxGramser/homeassistant_espscreen",
+   "points": 54,
+   "created_at": "2026-12-26T10:26:18Z",
+   "created_at_i": 1798280778
+  },
+  {
+   "objectID": "51055207",
+   "title": "Show HN: I built a browser from scratch in blood",
+   "url": "https://github.com/context-dot-dev/blood-browser",
+   "points": 10,
+   "created_at": "2026-12-25T23:41:33Z",
+   "created_at_i": 1798242093
+  },
+  {
+   "objectID": "51054032",
+   "title": "Show HN: Zr – Ruby compiler written in Ruby",
+   "url": "https://github.com/ryanseys/zr",
+   "points": 20,
+   "created_at": "2026-12-25T21:17:37Z",
+   "created_at_i": 1798233457
+  }
+ ],
+ "hitsPerPage": 1000
+}
