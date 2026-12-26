@@ -348,6 +348,11 @@ func (c *Client) read(ctx, tctx context.Context, host string, cur *url.URL, resp
 	if err != nil {
 		return c.fail(ctx, tctx, host, err)
 	}
+	if len(b) == 0 && resp.Uncompressed && len(resp.TransferEncoding) == 0 {
+		// Go's gzip reader takes a stream that ends before its first byte for a clean end, so Uncompressed says nothing
+		// here: no gzip stream may have begun. A real stream that holds nothing looks the same, and no source sends one.
+		return result{err: refuse(host, ErrNetwork, "the reply does not say where it ends"), retry: true, wait: -1}
+	}
 	if int64(len(b)) > maxBytes {
 		return result{err: refuse(host, ErrTooLarge, "")}
 	}

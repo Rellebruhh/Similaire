@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -257,5 +259,52 @@ func TestReplyNamesTheAddressItCameFrom(t *testing.T) {
 	reply, err := c.Post(t.Context(), base+"/search?q=1", nil, []byte("x"), 100)
 	if err != nil || reply.URL != base+"/search?q=1" {
 		t.Errorf("post: %v, %v", reply, err)
+	}
+}
+
+func TestAnEmptyGzipReplyWithoutAMarkedEndIsAnError(t *testing.T) {
+	// Go's gzip reader takes a stream that ends before its first byte for a clean end, and still says it unpacked. No
+	// gzip stream began, so nothing marks the end. A real stream that holds nothing looks the same from here, and no
+	// source answers with an empty body, so both are refused.
+	empty := gzipOf(t, nil)
+	for name, answer := range map[string]string{
+		"gzip header and nothing else":          "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Encoding: gzip\r\n\r\n",
+		"http/1.0 gzip and nothing else":        "HTTP/1.0 200 OK\r\nContent-Encoding: gzip\r\n\r\n",
+		"gzip stream of nothing, ends the line": "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Encoding: gzip\r\n\r\n" + string(empty),
+		"gzip stream of nothing, with a length": "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: " + strconv.Itoa(len(empty)) + "\r\n\r\n" + string(empty),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var n counter
+			c, clock := serve(t, func(w http.ResponseWriter, r *http.Request) { n.hit(); raw(answer)(w, r) })
+			reply, err := c.Get(t.Context(), base+"/list.txt", nil, 1000)
+			if reply != nil || !errors.Is(err, safehttp.ErrNetwork) || !strings.Contains(err.Error(), "does not say where it ends") {
+				t.Fatalf("got %v, %v; want ErrNetwork and no reply", reply, err)
+			}
+			if n.got() != 3 {
+				t.Errorf("%d tries, want 3", n.got())
+			}
+			wantSleeps(t, clock, time.Second, 4*time.Second)
+		})
+	}
+}
+
+func TestEmptyRepliesThatMarkTheirEndStillPass(t *testing.T) {
+	for name, h := range map[string]http.HandlerFunc{
+		"content-length 0": func(w http.ResponseWriter, r *http.Request) { w.Header().Set("Content-Length", "0") },
+		"chunked and empty": func(w http.ResponseWriter, r *http.Request) {
+			w.(http.Flusher).Flush()
+		},
+		"no content":                  func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) },
+		"gzip, chunked, empty stream": raw("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n" + fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(gzipOf(t, nil)), gzipOf(t, nil))),
+		"gzip, chunked, no bytes":     raw("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),
+		"gzip with content-length 0":  raw("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 0\r\n\r\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := serve(t, h)
+			reply, err := c.Get(t.Context(), base+"/", nil, 1000)
+			if err != nil || len(reply.Body) != 0 {
+				t.Fatalf("got %v, %v", reply, err)
+			}
+		})
 	}
 }
