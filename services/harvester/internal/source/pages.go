@@ -611,10 +611,15 @@ func (r *pageRun) take(e sitemapEntry, reply *safehttp.Reply) {
 		c.CreatedAt = copyTime(nb)
 		r.stats.Raised++
 	}
-	if r.linkIsNew(old, c) {
-		// The link changed since the last reading, or there was none to compare with: an old, trusted page could have been
-		// pointed at something new.
+	if r.startsOver(old, c) {
+		// The link changed since the last reading, there was none to compare with, or the page was gone: an old, trusted
+		// page could have been pointed at something new. This reading has no date, and the page is not older than this
+		// reading from now on, whatever it claims (ruling 20).
 		c.CreatedAt = nil
+		t := r.now.UTC().Truncate(time.Second)
+		if page.NotBefore == nil || t.After(*page.NotBefore) {
+			page.NotBefore = &t
+		}
 	}
 	if c.CreatedAt != nil {
 		if fromPage {
@@ -629,28 +634,31 @@ func (r *pageRun) take(e sitemapEntry, reply *safehttp.Reply) {
 }
 
 // notBefore is the earliest time a page may claim to be from. A page that is in the state keeps what it has. An address
-// that the state does not know, and a page that was gone and comes back, are new: they were not in the sitemap at the
-// last complete reading before this run. Without such a reading (the first run) there is nothing to start from.
+// that the state does not know is new: it was not in the sitemap at the last complete reading before this run. Without
+// such a reading (the first run) there is nothing to start from. A page that was gone is handled by startsOver.
 func (r *pageRun) notBefore(old *Page) *time.Time {
 	var nb *time.Time
 	if old != nil {
 		nb = old.NotBefore
 	}
-	if old == nil || old.GoneSince != nil {
-		if r.prevComplete != nil && (nb == nil || r.prevComplete.After(*nb)) {
-			nb = r.prevComplete
-		}
+	if old == nil && r.prevComplete != nil {
+		nb = r.prevComplete
 	}
 	return copyTime(nb)
 }
 
-// linkIsNew says whether the app's link may be one that we have not seen before on this page. That is so when it differs
-// from the link of the last reading, and when the page was read before and had no app then (no structured data that
-// day, or no usable link): there is nothing to compare with, and a link that was removed and put back can not be told
-// from one that was replaced. A page that was gone (ruling 18) and an address that waits and was never read (ruling 17)
-// have their own rule, not_before.
-func (r *pageRun) linkIsNew(old *Page, c Candidate) bool {
-	if old == nil || old.ReadAt.IsZero() || old.GoneSince != nil {
+// startsOver says whether the page we have just read is a new page for the purpose of its age: it was gone and is back
+// (ruling 18, 20); it was read before and had no app then, so there is no link to compare with, and a link that was
+// removed and put back can not be told from one that was replaced (ruling 19); or its link differs from the last
+// reading. An address that waits and was never read, and one that the state does not know, are not: they have
+// not_before from ruling 17.
+func (r *pageRun) startsOver(old *Page, c Candidate) bool {
+	switch {
+	case old == nil:
+		return false
+	case old.GoneSince != nil:
+		return true
+	case old.ReadAt.IsZero():
 		return false
 	}
 	return old.Candidate == nil || linksDiffer(*old.Candidate, c)

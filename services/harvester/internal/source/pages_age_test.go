@@ -204,29 +204,26 @@ func TestARestoredPageStartsOver(t *testing.T) {
 	if p == nil || p.GoneSince != nil || p.Candidate == nil || deref(p.Candidate.URL) != "https://new.example/" {
 		t.Fatalf("day 3: b is %+v", p)
 	}
-	if d := dateOf(p); d != day2.UTC().Format(time.RFC3339) {
-		t.Errorf("day 3: date %s, want the reading of day 2, which did not have it", d)
+	// Ruling 20: it starts over with the reading that noticed it. This reading has no date, and its age starts today.
+	if d := dateOf(p); d != "<none>" {
+		t.Errorf("day 3: date %s, want none: the page came back", d)
 	}
-	if p.NotBefore == nil || !p.NotBefore.Equal(day2) {
-		t.Errorf("day 3: not_before %v", p.NotBefore)
+	if p.NotBefore == nil || !p.NotBefore.Equal(day3) {
+		t.Errorf("day 3: not_before %v, want the time of this reading", p.NotBefore)
 	}
-	// The same when the page was gone because it answered 410 while it was still in the sitemap.
-	s2 := newLS(t, lsOpenRobots)
-	s2.sitemap("/p/b")
-	s2.page("/p/b", "B", "https://new.example/", `"datePublished":"2020-01-01"`)
-	g := lsGone("/p/b", 40, 30)
-	line := Page{URL: lsURL("/sitemap.xml"), ReadAt: day1.Add(-24 * time.Hour)}
-	r := s2.lsDay(day1, l, []Page{g, line})
-	if d := dateOf(r.page("/p/b")); d != day1.Add(-24*time.Hour).UTC().Format(time.RFC3339) {
-		t.Errorf("a page that answers again: date %s", d)
-	}
-	// Without an earlier complete reading there is nothing to start over from.
-	s3 := newLS(t, lsOpenRobots)
-	s3.sitemap("/p/b")
-	s3.page("/p/b", "B", "https://new.example/", `"datePublished":"2020-01-01"`)
-	r = s3.lsDay(day1, l, []Page{lsGone("/p/b", 40, 30)})
-	if d := dateOf(r.page("/p/b")); d != "2020-01-01T00:00:00Z" || r.page("/p/b").NotBefore != nil {
-		t.Errorf("without an earlier reading: date %s, not_before %v", d, r.page("/p/b").NotBefore)
+	// The same when the page was gone because it answered 410 while it was still in the sitemap, and when there never was
+	// a complete reading of the sitemap: a page that was gone has no earlier link to compare with.
+	for name, line := range map[string][]Page{
+		"with an earlier reading of the sitemap":    {{URL: lsURL("/sitemap.xml"), ReadAt: day1.Add(-24 * time.Hour)}},
+		"without an earlier reading of the sitemap": nil,
+	} {
+		s2 := newLS(t, lsOpenRobots)
+		s2.sitemap("/p/b")
+		s2.page("/p/b", "B", "https://new.example/", `"datePublished":"2020-01-01"`)
+		r := s2.lsDay(day1, l, append([]Page{lsGone("/p/b", 40, 30)}, line...))
+		if d := dateOf(r.page("/p/b")); d != "<none>" || r.page("/p/b").NotBefore == nil || !r.page("/p/b").NotBefore.Equal(day1) {
+			t.Errorf("a page that answers again, %s: date %s, not_before %v", name, d, r.page("/p/b").NotBefore)
+		}
 	}
 }
 
@@ -598,8 +595,7 @@ func TestALinkThatWasRemovedAndComesBackStartsOver(t *testing.T) {
 func TestOnlyAPageThatWasReadBeforeStartsOver(t *testing.T) {
 	l := lsLimits(t)
 	// Waiting pages that are read for the first time keep their own date (ruling 17), also when they were in the state
-	// for weeks, and a page that comes back from gone is raised to the reading before it came back (ruling 18) but is
-	// not left without a date.
+	// for weeks, and a page that comes back from gone starts over (ruling 20).
 	s := newLS(t, lsOpenRobots)
 	s.sitemap("/p/a")
 	s.page("/p/a", "A", "https://a.example/", `"datePublished":"2026-12-20T00:00:00Z"`)
@@ -610,13 +606,13 @@ func TestOnlyAPageThatWasReadBeforeStartsOver(t *testing.T) {
 	if d := dateOf(r.page("/p/a")); d != "2026-12-20T00:00:00Z" {
 		t.Errorf("a waiting page lost its date: %s", d)
 	}
-	// Gone, then back: the date is the reading before.
+	// Gone, then back: it starts over (ruling 20), see TestARestoredPageStartsOver.
 	s2 := newLS(t, lsOpenRobots)
 	s2.sitemap("/p/a")
 	s2.page("/p/a", "A", "https://a.example/", `"datePublished":"2020-01-01"`)
 	r = s2.lsDay(day1, l, []Page{lsGone("/p/a", 40, 30), line})
-	if d := dateOf(r.page("/p/a")); d != day1.Add(-24*time.Hour).UTC().Format(time.RFC3339) {
-		t.Errorf("a page that came back: %s", d)
+	if d := dateOf(r.page("/p/a")); d != "<none>" {
+		t.Errorf("a page that came back has the date %s", d)
 	}
 	// A page that was read with an app and has the same link keeps its date, as before.
 	s3 := newLS(t, lsOpenRobots)
@@ -627,4 +623,104 @@ func TestOnlyAPageThatWasReadBeforeStartsOver(t *testing.T) {
 	if d := dateOf(r.page("/p/a")); d != "2020-01-01T00:00:00Z" {
 		t.Errorf("a page with the same link lost its date: %s", d)
 	}
+}
+
+// Ruling 20: when a page starts over, its age starts with that reading, for good. The reading that notices it has no date
+// and sets not_before to its own time, and every later reading can not be older than that.
+func TestAPageThatStartedOverStaysSo(t *testing.T) {
+	l := lsLimits(t)
+	later := func(d time.Time) time.Time { return d.Add(91 * 24 * time.Hour) }
+	want := func(t *testing.T, what string, p *Page, d time.Time) {
+		t.Helper()
+		if p == nil || p.Candidate == nil {
+			t.Fatalf("%s: no candidate: %+v", what, p)
+		}
+		if got := dateOf(p); got != d.UTC().Format(time.RFC3339) {
+			t.Errorf("%s: date %s, want %s", what, got, d.UTC().Format(time.RFC3339))
+		}
+		if p.NotBefore == nil || !p.NotBefore.Equal(d) {
+			t.Errorf("%s: not_before %v, want %v", what, p.NotBefore, d)
+		}
+	}
+	line := Page{URL: lsURL("/sitemap.xml"), ReadAt: day1.Add(-24 * time.Hour)}
+
+	t.Run("a changed link", func(t *testing.T) {
+		s := newLS(t, lsOpenRobots)
+		s.sitemap("/p/a")
+		s.page("/p/a", "A", "https://n1.example/", `"datePublished":"2020-01-01"`)
+		old := lsKnown("/p/a", 100, "https://a0.example/")
+		old.Candidate.CreatedAt = at("2020-01-01T00:00:00Z")
+		one := s.lsDay(day1, l, []Page{old, line})
+		if d := dateOf(one.page("/p/a")); d != "<none>" || one.page("/p/a").NotBefore == nil || !one.page("/p/a").NotBefore.Equal(day1) {
+			t.Fatalf("the reading that noticed it: date %s, not_before %v", d, one.page("/p/a").NotBefore)
+		}
+		two := s.lsDay(later(day1), l, one.pages) // the same link as at the reading before
+		want(t, "a changed link, read 91 days later", two.page("/p/a"), day1)
+	})
+	t.Run("a first link", func(t *testing.T) {
+		s := newLS(t, lsOpenRobots)
+		s.sitemap("/p/a")
+		s.setBody("/p/a", lsLinkless("/p/a", "2020-01-01"))
+		one := s.lsDay(day1, l, []Page{line})
+		s.page("/p/a", "A", "https://brand-new.example/", `"datePublished":"2020-01-01"`)
+		two := s.lsDay(later(day1), l, one.pages)
+		if d := dateOf(two.page("/p/a")); d != "<none>" {
+			t.Fatalf("the first link has the date %s", d)
+		}
+		three := s.lsDay(later(later(day1)), l, two.pages)
+		want(t, "a first link, read once more", three.page("/p/a"), later(day1))
+	})
+	t.Run("coming back from gone", func(t *testing.T) {
+		s := newLS(t, lsOpenRobots)
+		s.sitemap("/p/a")
+		s.page("/p/a", "A", "https://a0.example/", `"datePublished":"2020-01-01"`)
+		old := lsKnown("/p/a", 100, "https://a0.example/")
+		old.Candidate.CreatedAt = at("2020-01-01T00:00:00Z")
+		s.set("/p/a", lsFile{status: 410})
+		one := s.lsDay(day1, l, []Page{old, line})
+		if p := one.page("/p/a"); p == nil || p.GoneSince == nil {
+			t.Fatalf("gone: %+v", p)
+		}
+		s.page("/p/a", "A", "https://a0.example/", `"datePublished":"2020-01-01"`) // the very same link
+		two := s.lsDay(day2, l, one.pages)
+		if d := dateOf(two.page("/p/a")); d != "<none>" {
+			t.Fatalf("a page that came back has the date %s", d)
+		}
+		three := s.lsDay(later(day2), l, two.pages)
+		want(t, "back from gone, read 91 days later", three.page("/p/a"), day2)
+	})
+	t.Run("a sitemap that is only partly read for weeks", func(t *testing.T) {
+		// The restored page must not be as old as the last complete reading of the sitemap, which is months back.
+		s := newLS(t, lsOpenRobots)
+		index := `<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>` + lsURL("/s/1.xml") + `</loc></sitemap><sitemap><loc>` + lsURL("/s/2.xml") + `</loc></sitemap></sitemapindex>`
+		s.setBody("/sitemap.xml", index)
+		s.setBody("/s/1.xml", lsSitemapXML("/p/a"))
+		s.setBody("/s/2.xml", lsSitemapXML("/p/x"))
+		s.page("/p/x", "X", "https://x.example/")
+		s.page("/p/a", "A", "https://a0.example/", `"datePublished":"2020-01-01"`)
+		state := s.lsDay(day1, l, nil).pages
+		s.set("/s/2.xml", lsFile{status: 500}) // from now on one part fails every day
+		var last lsRun
+		for d := 2; d <= 91; d++ {
+			last = s.lsDay(testNow.Add(time.Duration(d-1)*24*time.Hour), l, state)
+			state = last.pages
+		}
+		if line := last.line(); line == nil || !line.ReadAt.Equal(day1) {
+			t.Fatalf("the sitemap was not read whole since day 1, but the line is %+v", line)
+		}
+		day92 := testNow.Add(91 * 24 * time.Hour)
+		s.set("/p/a", lsFile{to: "/"}) // taken down: it is sent to the home page
+		gone := s.lsDay(day92, l, state)
+		if p := gone.page("/p/a"); p == nil || p.GoneSince == nil {
+			t.Fatalf("day 92: %+v", p)
+		}
+		day93 := day92.Add(24 * time.Hour)
+		s.page("/p/a", "A", "https://brand-new.example/", `"datePublished":"2020-01-01"`)
+		back := s.lsDay(day93, l, gone.pages)
+		if d := dateOf(back.page("/p/a")); d != "<none>" || back.page("/p/a").NotBefore == nil || !back.page("/p/a").NotBefore.Equal(day93) {
+			t.Fatalf("day 93: date %s, not_before %v: it must not be as old as the sitemap's last complete reading", d, back.page("/p/a").NotBefore)
+		}
+		again := s.lsDay(later(day93), l, back.pages)
+		want(t, "day 184", again.page("/p/a"), day93)
+	})
 }
