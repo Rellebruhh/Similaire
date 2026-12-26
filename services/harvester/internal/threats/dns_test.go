@@ -704,21 +704,23 @@ func TestHostOf(t *testing.T) {
 		want string // empty: not a host name that is asked
 	}{
 		{"https://Example.COM/Path?q#f", "example.com"},
-		{"http://www.example.com", "example.com"},
-		{"https://www.example.com:8443/x", "example.com"},
-		{"https://user:pw@example.com/", "example.com"},
+		{"http://www.example.com", ""}, // the gate refuses http
+		{"https://www.example.com:8443/x", ""},
+		{"https://www.example.com:443/x", "example.com"},
+		{"https://user:pw@example.com/", ""},
 		{"example.com", "example.com"},
-		{"WWW.Example.com.", "example.com"},
-		{"example.com/some/page", "example.com"},
-		{"//example.com/x", "example.com"},
+		{"WWW.Example.com.", "example.com"}, // a bare name, as the hosts of the last catalog are written
+		{"example.com/some/page", ""},
+		{"//example.com/x", ""},
 		{"https://münchen.de/", "xn--mnchen-3ya.de"},
 		{"https://MÜNCHEN.de", "xn--mnchen-3ya.de"},
 		{"https://bücher.example/", "xn--bcher-kva.example"},
 		{"https://日本語.jp", "xn--wgv71a119e.jp"},
-		{"https://under_score.example.com/", "under_score.example.com"},
+		{"https://under_score.example.com/", ""},
+		{"under_score.example.com", ""},
 		{"https://a.b.c.d.example.co.uk", "a.b.c.d.example.co.uk"},
 		{"https://www.www.example.com", "www.example.com"},
-		{"https://www.com", "www.com"}, // www. is only removed when something is left that has a dot
+		{"https://www.com", ""}, // the gate takes www. off, and what is left has no dot
 		{"https://github.com/owner/repo", "github.com"},
 		{"", ""},
 		{"   ", ""},
@@ -871,5 +873,212 @@ func TestSelectWorksBeforeTheEpoch(t *testing.T) {
 		if count[h] != 1 {
 			t.Fatalf("%s was asked %d times", h, count[h])
 		}
+	}
+}
+
+// ---- what counts as a failed question (ruling 21) ----
+
+// hugeAnswer is a good answer about a name that has 3000 records: over 64 KB, like the answer that a stranger's name
+// server gives for a name that he chose.
+func hugeAnswer(name string) answer {
+	var b strings.Builder
+	fmt.Fprintf(&b, `{"Status":0,"Question":[{"name":%q,"type":1}],"Answer":[`, name)
+	for i := 0; i < 3000; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `{"name":%q,"type":1,"TTL":60,"data":"203.0.%d.%d"}`, name, i/250, i%250)
+	}
+	b.WriteString("]}")
+	return answer{raw: b.String()}
+}
+
+func TestAnswersAboutOneNameDoNotCountAsAFailure(t *testing.T) {
+	for name, make := range map[string]func(string) answer{
+		"too large":  hugeAnswer,
+		"bad name":   func(string) answer { return answer{code: 400} },
+		"forbidden":  func(string) answer { return answer{code: 403} },
+		"not found":  func(string) answer { return answer{code: 404} },
+		"too long":   func(string) answer { return answer{code: 414} },
+		"teapot":     func(string) answer { return answer{code: 418} },
+		"unreadable": func(string) answer { return answer{code: 422} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			hosts := fillers(970)
+			reply := map[string]answer{}
+			for i := 0; i < 30; i++ {
+				h := fmt.Sprintf("%s.n%d.big.example", strings.Repeat("a", 60), i)
+				hosts = append(hosts, h)
+				reply[h] = make(h)
+			}
+			c, _ := newDNS(t, working(reply, ok()))
+			b, g, err := threats.Resolve(context.Background(), c, resolverURL, hosts)
+			if err != nil {
+				t.Fatalf("30 names with %s answers stopped the run: %v", name, err)
+			}
+			if len(b) != 0 || len(g) != 0 {
+				t.Fatalf("blocked %v, gone %v: those names are neither", b, g)
+			}
+		})
+	}
+}
+
+func TestHugeAnswersAreNeitherBlockedNorGoneAndDoNotHideTheRest(t *testing.T) {
+	hosts := append(fillers(100), "huge.example.org", "bad.example.org", "gone.example.org")
+	reply := map[string]answer{"huge.example.org": hugeAnswer("huge.example.org"), "bad.example.org": blocked(), "gone.example.org": nx()}
+	c, _ := newDNS(t, working(reply, ok()))
+	b, g, err := threats.Resolve(context.Background(), c, resolverURL, hosts)
+	if err != nil || !slices.Equal(b, []string{"bad.example.org"}) || !slices.Equal(g, []string{"gone.example.org"}) {
+		t.Fatalf("%v %v %v", b, g, err)
+	}
+}
+
+func TestMissingAnswersStillStopTheRun(t *testing.T) {
+	for name, a := range map[string]answer{
+		"server error": {code: 500}, "bad gateway": {code: 502}, "unavailable": {code: 503}, "too many requests": {code: 429},
+		"timeout": {code: 408}, "not dns": {raw: "<html>captive portal</html>"}, "redirect": {code: 302},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hosts := fillers(1000)
+			reply := map[string]answer{}
+			for _, h := range hosts[:30] {
+				reply[h] = a
+			}
+			c, _ := newDNS(t, working(reply, ok()))
+			_, _, err := threats.Resolve(context.Background(), c, resolverURL, hosts)
+			if !errors.Is(err, threats.ErrFilterDown) {
+				t.Fatalf("got %v, want ErrFilterDown", err)
+			}
+		})
+	}
+}
+
+func TestAnErrorForEveryNameIsFoundByTheTestNames(t *testing.T) {
+	// A resolver that answers 403 to everything is not a resolver: the questions are not counted, the test names are.
+	c, _ := newDNS(t, func(string, int) answer { return answer{code: 403} })
+	_, _, err := threats.Resolve(context.Background(), c, resolverURL, fillers(300))
+	if !errors.Is(err, threats.ErrFilterOff) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// ---- the filter is tested during the run (ruling 22) ----
+
+// outage is a filter that is fine except while between from and to questions about hosts have been asked. In it, mode
+// says what it does: "open" answers the real address for everything, "servfail" answers Status 2.
+func outage(from, to int, mode string) func(string, int) answer {
+	var mu sync.Mutex
+	asked := 0
+	return func(name string, n int) answer {
+		mu.Lock()
+		defer mu.Unlock()
+		isTest := name == badCanary || name == goodCanary
+		if !isTest {
+			asked++
+		}
+		if asked >= from && asked < to {
+			if mode == "servfail" {
+				return servfail()
+			}
+			return ok()
+		}
+		return working(nil, ok())(name, n)
+	}
+}
+
+func TestFilterThatFailsInTheMiddleIsFoundEvenIfItRecoversBeforeTheEnd(t *testing.T) {
+	for _, mode := range []string{"open", "servfail"} {
+		t.Run(mode, func(t *testing.T) {
+			c, f := newDNS(t, outage(300, 600, mode))
+			b, g, err := threats.Resolve(context.Background(), c, resolverURL, fillers(1000))
+			if !errors.Is(err, threats.ErrFilterOff) {
+				t.Fatalf("got %v, want ErrFilterOff", err)
+			}
+			if len(b) != 0 || len(g) != 0 {
+				t.Fatalf("answers came back with the error: %v %v", b, g)
+			}
+			// It is found at the first test after the filter went wrong, not at the end of the run.
+			if n := len(f.log()); n > 800 {
+				t.Fatalf("%d questions: the outage was found late", n)
+			}
+		})
+	}
+}
+
+func TestFilterThatWorksIsNotStoppedByTheTests(t *testing.T) {
+	c, _ := newDNS(t, outage(5000, 6000, "open"))
+	if _, _, err := threats.Resolve(context.Background(), c, resolverURL, fillers(1000)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// testNameSchedule says after how many questions about hosts each test of the filter was made.
+func testNameSchedule(f *fakeDNS) []int {
+	var out []int
+	n := 0
+	for _, name := range f.log() {
+		switch name {
+		case badCanary:
+			out = append(out, n)
+		case goodCanary:
+		default:
+			n++
+		}
+	}
+	return out
+}
+
+func TestFilterIsTestedAtTheStartEvery200QuestionsAndAtTheEnd(t *testing.T) {
+	c, f := newDNS(t, working(nil, ok()))
+	if _, _, err := threats.Resolve(context.Background(), c, resolverURL, fillers(1000)); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := testNameSchedule(f), []int{0, 200, 400, 600, 800, 1000}; !slices.Equal(got, want) {
+		t.Fatalf("tested after %v questions, want %v", got, want)
+	}
+}
+
+func TestFilterIsTestedBeforeTheSecondPass(t *testing.T) {
+	hosts := fillers(300)
+	c, f := newDNS(t, func(name string, n int) answer {
+		if strings.HasSuffix(name, ".example.net") {
+			if n == 1 {
+				return nx()
+			}
+			return ok()
+		}
+		return working(nil, ok())(name, n)
+	})
+	if _, _, err := threats.Resolve(context.Background(), c, resolverURL, hosts); err != nil {
+		t.Fatal(err)
+	}
+	// 300 first questions, a test, 300 second questions with a test after the first 200 of them, a test at the end.
+	if got, want := testNameSchedule(f), []int{0, 200, 300, 500, 600}; !slices.Equal(got, want) {
+		t.Fatalf("tested after %v questions, want %v", got, want)
+	}
+}
+
+func TestFilterThatStopsFilteringBeforeTheSecondPassStopsTheRun(t *testing.T) {
+	// Every host is "gone" at the first question. The filter then goes wrong, and the second questions would confirm it.
+	var mu sync.Mutex
+	asked := 0
+	c, _ := newDNS(t, func(name string, n int) answer {
+		mu.Lock()
+		defer mu.Unlock()
+		if name == goodCanary {
+			return ok()
+		}
+		if name == badCanary {
+			if asked >= 100 {
+				return ok()
+			}
+			return blocked()
+		}
+		asked++
+		return nx()
+	})
+	_, g, err := threats.Resolve(context.Background(), c, resolverURL, fillers(100))
+	if !errors.Is(err, threats.ErrFilterOff) || len(g) != 0 {
+		t.Fatalf("got %v %v", g, err)
 	}
 }

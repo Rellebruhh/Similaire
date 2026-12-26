@@ -17,6 +17,8 @@ const (
 	// askParallel is how many questions are open at the same time.
 	askParallel = 6
 	maxAnswer   = 64 << 10
+	// testEvery is how many questions are asked between two tests of the filter.
+	testEvery = 200
 
 	// The two names that tell whether the filter filters: the first is one that every malware filter blocks, the second
 	// one that none does.
@@ -72,11 +74,15 @@ func Resolve(ctx context.Context, c *safehttp.Client, resolver string, hosts []s
 //   - A host is gone only if a second question, asked after all the others, gets Status 3 again. The gate remembers a
 //     gone host for good and holds everything below it, so it is also not gone while a name below it, in hosts or known,
 //     is not itself gone: it resolves, it is blocked, it gave no clear answer, or it was not asked today.
-//   - A host whose question fails (after the three tries of the client) or whose answer can not be read is neither. When
-//     more than 1 in 100 questions fail, the filter is down and the error is ErrFilterDown.
-//   - Before the first host and after the last, the filter must block malware.testcategory.com and answer example.com
-//     without blocking it, or the error is ErrFilterOff. A filter that is off, or that answers "no such name" to
-//     everything, would otherwise make every host look clean or gone.
+//   - A question fails when there is no answer at all: a network error, 429 or 5xx after the tries of the client, or an
+//     answer that is not DNS in JSON. The host is then neither. When more than 1 in 100 questions fail, the filter is
+//     down and the error is ErrFilterDown. An answer that is too large, or a 4xx for one name, is an answer about that
+//     name, and it is neither blocked nor gone and does not count: a stranger who owns a name server can make such
+//     answers for names that he puts into listings, and must not be able to stop the run with them.
+//   - The filter must block malware.testcategory.com and answer example.com without blocking it at the start, after
+//     every 200 questions, before the second pass and at the end, or the error is ErrFilterOff. A filter that is off, that
+//     answers SERVFAIL or "no such name" to everything, would otherwise make every host look clean or gone, also when it
+//     only does it for a while in the middle of the run.
 //
 // Nothing is returned with an error. blocked and gone are sorted.
 func ResolveWith(ctx context.Context, c *safehttp.Client, resolver string, hosts, known []string) (blocked, gone []string, err error) {
@@ -108,6 +114,10 @@ func ResolveWith(ctx context.Context, c *safehttp.Client, resolver string, hosts
 	}
 	total := len(names) + len(again)
 	if len(again) > 0 {
+		// The second answers would confirm what a filter that went wrong said at the first.
+		if err := r.checkFilter(ctx); err != nil {
+			return nil, nil, fmt.Errorf("%w (checked again before the second questions)", err)
+		}
 		second, err := r.askAll(ctx, pick(names, again), &fails, total)
 		if err != nil {
 			return nil, nil, err
@@ -235,11 +245,40 @@ func (r *resolverClient) checkFilter(ctx context.Context) error {
 	return nil
 }
 
-// askAll asks every name, six at a time, and gives the verdicts in the order of names. A question that fails counts in
+// askAll asks every name, six at a time, and gives the verdicts in the order of names. After every testEvery questions,
+// but not after the last ones (the caller tests the filter then), it tests the filter. A question that fails counts in
 // fails. When the failures are more than 1 in 100 of limit, the number of questions that there can be, it stops at once:
 // a resolver that died is not asked for the other 50,000 names, each with three tries and their pauses.
 func (r *resolverClient) askAll(ctx context.Context, names []string, fails *atomic.Int64, limit int) ([]outcome, error) {
 	out := make([]outcome, len(names))
+	for start := 0; start < len(names); start += testEvery {
+		end := min(start+testEvery, len(names))
+		if err := r.askSome(ctx, names[start:end], out[start:end], fails, limit); err != nil {
+			return nil, err
+		}
+		if end < len(names) {
+			if err := r.checkFilter(ctx); err != nil {
+				return nil, fmt.Errorf("%w (checked again after %d questions)", err, end)
+			}
+		}
+	}
+	return out, nil
+}
+
+// aboutOneName says whether the error of a question is an answer about that name and not a missing answer: the answer is
+// too large, or the resolver refuses this name with a 4xx (not 429 and not 408, which are about the resolver).
+func aboutOneName(err error) bool {
+	var status *safehttp.StatusError
+	switch {
+	case errors.Is(err, safehttp.ErrTooLarge):
+		return true
+	case errors.As(err, &status):
+		return status.Code >= 400 && status.Code < 500 && status.Code != 408 && status.Code != 429
+	}
+	return false
+}
+
+func (r *resolverClient) askSome(ctx context.Context, names []string, out []outcome, fails *atomic.Int64, limit int) error {
 	var next atomic.Int64
 	var stop atomic.Bool
 	var wg sync.WaitGroup
@@ -256,6 +295,8 @@ func (r *resolverClient) askAll(ctx context.Context, names []string, fails *atom
 				switch {
 				case ctx.Err() != nil:
 					return
+				case err != nil && aboutOneName(err):
+					out[i].v = other
 				case err != nil:
 					out[i] = outcome{v: failed, err: err}
 					if tooMany(fails.Add(1), limit) {
@@ -275,10 +316,10 @@ func (r *resolverClient) askAll(ctx context.Context, names []string, fails *atom
 	}
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return err
 	}
 	if stop.Load() {
-		return nil, fmt.Errorf("%w: %d questions failed", ErrFilterDown, fails.Load())
+		return fmt.Errorf("%w: %d questions failed", ErrFilterDown, fails.Load())
 	}
-	return out, nil
+	return nil
 }

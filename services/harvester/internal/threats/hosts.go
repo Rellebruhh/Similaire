@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/net/idna"
@@ -23,7 +24,11 @@ var idnaProfile = idna.New(
 // plainHost says whether name is a host name that can be asked about: lower case ASCII, at least two labels of up to 63
 // letters, digits, hyphens and underscores, no label that starts or ends with a hyphen, and a last label that is not
 // a number, so an IP address is not one. name has no trailing dot.
-func plainHost(name string) bool {
+func plainHost(name string) bool { return plainName(name, true) }
+
+// plainName is plainHost, and with underscore false it is the label rule of the gate's parse_link: letters, digits and
+// hyphens, and a last label that is not a number in any of the ways that an address bar reads a number.
+func plainName(name string, underscore bool) bool {
 	if name == "" || len(name) > 253 {
 		return false
 	}
@@ -37,12 +42,15 @@ func plainHost(name string) bool {
 		}
 		for i := 0; i < len(l); i++ {
 			c := l[i]
-			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || underscore && c == '_') {
 				return false
 			}
 		}
 	}
 	last := labels[len(labels)-1]
+	if !underscore && (strings.HasPrefix(last, "0x") && strings.Trim(last[2:], "0123456789abcdef") == "") {
+		return false // 0x7f.0x1 is an IP address for an address bar
+	}
 	for i := 0; i < len(last); i++ {
 		if last[i] < '0' || last[i] > '9' {
 			return true
@@ -81,102 +89,89 @@ func validAddress(line string) bool {
 	return rest != ""
 }
 
-func isASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return false
-		}
-	}
-	return true
-}
-
-// normalHost gives host the one spelling that the gate compares: lower case, in xn-- form, without a trailing dot and
-// without www. in front. It fails for what is not a host name with a dot.
-func normalHost(host string) (string, bool) {
-	host = strings.TrimSuffix(host, ".")
-	if !isASCII(host) {
-		// A byte that is not text becomes U+FFFD, which the rules of an address bar let through.
-		if !utf8.ValidString(host) || strings.ContainsRune(host, utf8.RuneError) {
-			return "", false
-		}
-		ascii, err := idnaProfile.ToASCII(host)
-		if err != nil {
-			return "", false
-		}
-		host = ascii
-	}
-	host = strings.ToLower(host)
-	if rest, found := strings.CutPrefix(host, "www."); found && strings.Contains(rest, ".") {
-		host = rest
-	}
-	if !plainHost(host) {
+// asciiHost gives host in lower case and in xn-- form, or false. Every host goes through the rules of an address bar,
+// also one that is ASCII, because they refuse a label like xn--zzz that is not valid.
+func asciiHost(host string) (string, bool) {
+	// A byte that is not text becomes U+FFFD, which the rules of an address bar let through.
+	if !utf8.ValidString(host) || strings.ContainsRune(host, utf8.RuneError) {
 		return "", false
 	}
-	return host, true
+	ascii, err := idnaProfile.ToASCII(host)
+	if err != nil {
+		return "", false
+	}
+	return strings.ToLower(ascii), true
 }
 
-// validScheme says whether s can be the part of an address before ://.
-func validScheme(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || i > 0 && (c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.')) {
-			return false
-		}
-	}
-	return true
-}
-
-func validPort(s string) bool {
-	if len(s) > 5 {
-		return false
-	}
-	n := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-		n = n*10 + int(s[i]-'0')
-	}
-	return n <= 65535
-}
-
-// HostOf reads the host out of an address, or out of a bare host name, in the spelling that the gate compares
-// (lower case, xn-- form, without www. and a trailing dot). It says false for everything that is not a host name with a
-// dot: an IP address, localhost, a name that is not valid, an address that is not one. The gate holds those apps itself.
-func HostOf(raw string) (string, bool) {
+// CleanLink reads a link once, strictly, and gives the link that we write: the one that goes into the files for the gate.
+// Everything that is not clearly one https link to a host name with a dot is not ok. What it lets through, the gate reads
+// the same way, with the same host (fixtures/links.json is the proof, in both languages). Where two readers differ on an
+// odd address, the address is not read at all, so a host that the gate can read is never one that nobody asked about.
+//
+// It takes surrounding white space off, then refuses a control character, white space or a backslash anywhere. The scheme
+// must be https, in any capitals, followed by //; the gate refuses http. There is no login, no [ ] and no % in the
+// authority, and no port but an explicit 443. The host goes through IDNA (lower case, xn-- form, one trailing dot off),
+// and with www. off it needs at least two labels of letters, digits and hyphens and no number as the last one.
+//
+// link has the scheme and the host in lower case and in xn-- form (the www. stays), the path and the query as they were, no
+// fragment, and a / if there is no path. host is the host as the gate compares it, without www.
+func CleanLink(raw string) (link, host string, ok bool) {
 	s := strings.TrimSpace(raw)
-	explicit := false // the address has a scheme or starts with //
-	if i := strings.Index(s, "://"); i >= 0 && validScheme(s[:i]) {
-		s, explicit = s[i+3:], true
-	} else if strings.HasPrefix(s, "//") {
-		s, explicit = s[2:], true
-	}
-	auth := s
-	if end := strings.IndexAny(s, "/?#\\"); end >= 0 {
-		if s[end] == '\\' {
-			return "", false // some readers take it for a slash and some do not
+	for _, r := range s {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || r == '\\' {
+			return "", "", false
 		}
-		auth = s[:end]
 	}
-	if at := strings.LastIndexByte(auth, '@'); at >= 0 {
-		if !explicit {
-			return "", false // user@host is an e-mail address, not an address of a page
-		}
-		auth = auth[at+1:]
+	if len(s) < len("https://") || !strings.EqualFold(s[:len("https://")], "https://") {
+		return "", "", false
+	}
+	rest := s[len("https://"):]
+	auth, tail := rest, ""
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		auth, tail = rest[:end], rest[end:]
+	}
+	if auth == "" || strings.ContainsAny(auth, "@%[]") {
+		return "", "", false
 	}
 	if c := strings.LastIndexByte(auth, ':'); c >= 0 {
-		if !validPort(auth[c+1:]) {
-			return "", false
+		if auth[c+1:] != "443" {
+			return "", "", false
 		}
 		auth = auth[:c]
 	}
-	if auth == "" || strings.ContainsAny(auth, "[]%") {
-		return "", false
+	full, good := asciiHost(auth)
+	if !good {
+		return "", "", false
 	}
-	return normalHost(auth)
+	full = strings.TrimSuffix(full, ".")
+	host = strings.TrimPrefix(full, "www.")
+	if !plainName(host, false) {
+		return "", "", false
+	}
+	if frag := strings.IndexByte(tail, '#'); frag >= 0 {
+		tail = tail[:frag]
+	}
+	if tail == "" || tail[0] == '?' {
+		tail = "/" + tail
+	}
+	link = "https://" + full + tail
+	if len(link) > 2048 {
+		return "", "", false
+	}
+	return link, host, true
+}
+
+// HostOf gives the host of a link in the spelling that the gate compares (lower case, xn-- form, without www.), as
+// CleanLink reads it. A bare host name, such as the hosts of the last catalog are written, is read as a link to it. It says
+// false for everything else: an IP address, localhost, a link that is not read. The gate holds an app whose host is not a
+// host name with a dot, and CleanLink does not let through what the gate reads differently.
+func HostOf(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if !strings.ContainsAny(s, ":/\\?#@%[]") {
+		s = "https://" + s
+	}
+	_, host, ok := CleanLink(s)
+	return host, ok
 }
 
 // HostsOf is HostOf for many, sorted and without repeats.

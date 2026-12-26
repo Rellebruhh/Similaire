@@ -356,6 +356,28 @@ mod tests {
         assert!(parse_link("https://www.dropbox.com/", &blocked).is_ok());
     }
 
+    /// `fixtures/links.json` is shared with the harvester: its `CleanLink` reads a link once, strictly, and writes the
+    /// link that it read. The gate must find exactly that host in every link that `CleanLink` lets through, or a host
+    /// that the gate publishes was never asked about at the DNS filter. If this fails, make `CleanLink` stricter, not
+    /// `parse_link` looser.
+    #[test]
+    fn links_that_the_harvester_writes_have_the_host_that_it_says() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../../fixtures/links.json")).unwrap();
+        let mut checked = 0;
+        for case in cases.as_array().unwrap() {
+            let Some(link) = case["link"].as_str() else {
+                continue;
+            };
+            let host = case["host"].as_str().unwrap();
+            let read = parse_link(link, &[]).unwrap_or_else(|_| panic!("the gate refuses {link}"));
+            assert_eq!(read.host, host, "{link}");
+            assert!(read.href.starts_with("https://"), "{link}");
+            checked += 1;
+        }
+        assert!(checked >= 20, "only {checked} links in the fixture");
+    }
+
     #[test]
     fn bad_links_in_the_fixture_are_refused() {
         let cases: serde_json::Value =
