@@ -3148,3 +3148,192 @@ fn a_gone_page_is_no_loss_while_the_site_lists_the_app_on_a_page_we_did_not_know
     assert!(out.doubted.is_empty(), "{:?}", out.doubted);
     assert_eq!(out.entries.len(), 20);
 }
+
+// --- fix round 2, ruling S: a new takedown counts anew --------------------------------------------------------------------
+
+/// The twenty stored apps of one store that keep the run from stopping when one app leaves.
+fn steady() -> (Vec<Entry>, Vec<Candidate>) {
+    fillers("homebrew", 20, 20)
+}
+
+#[test]
+fn a_second_takedown_below_an_older_cleared_line_gets_a_line_of_its_own() {
+    let (fill, today) = steady();
+    let listed = || {
+        let mut list = today.clone();
+        list.push(listing("hackernews", "https://good.example/app"));
+        list
+    };
+    let plain = policy();
+    let dead = Lists {
+        gone_hosts: "good.example\n",
+        ..Lists::default()
+    };
+    let d0 = at(run(listed(), fill), &plain, &Lists::default(), 0);
+    assert!(keys(&d0).contains("good.example/app"));
+    // Day 1: the host does not resolve, so the line names the bare host.
+    let d1 = at(next(d0, listed()), &plain, &dead, 1);
+    assert!(!keys(&d1).contains("good.example/app"));
+    assert_eq!(lines_of(&d1), [("good.example", Reason::Gone)]);
+    // Day 10: a maintainer looked at the app and wrote the day.
+    let allowed = policy_from(SOURCES, "good.example/app 2027-01-04\n", "");
+    let d10 = at(next(d1, listed()), &allowed, &Lists::default(), 10);
+    assert!(keys(&d10).contains("good.example/app"));
+    // Day 60: a threat list names it. That is a new takedown, and the old line says nothing about it.
+    let threat = Lists {
+        domains: "good.example\n",
+        ..Lists::default()
+    };
+    let d60 = at(next(d10, listed()), &allowed, &threat, 60);
+    assert!(!keys(&d60).contains("good.example/app"));
+    assert_eq!(
+        lines_of(&d60),
+        [
+            ("good.example", Reason::Gone),
+            ("good.example/app", Reason::ThreatListed)
+        ]
+    );
+    // Day 92: the list has forgotten it. The maintainer's day is older than the takedown.
+    let d92 = at(next(d60, listed()), &allowed, &Lists::default(), 92);
+    assert!(!keys(&d92).contains("good.example/app"));
+    assert!(held(&d92, "good.example/app").contains(&Reason::Delisted));
+}
+
+#[test]
+fn a_homepage_that_dies_again_is_taken_down_again() {
+    // The homepage may sit at a path: the maintainer's line names the page, the takedown line names the host.
+    for (homepage, page_key) in [
+        ("https://home.example/", "home.example"),
+        ("https://home.example/page", "home.example/page"),
+    ] {
+        let repo = || {
+            let mut r = record("o/r");
+            r.url = Some(homepage.into());
+            vec![r]
+        };
+        let url = |o: &Outcome| entry(o, "github.com/o/r").url.clone();
+        let plain = policy();
+        let dead = Lists {
+            gone_hosts: "home.example\n",
+            ..Lists::default()
+        };
+        let d0 = at(run(repo(), vec![]), &plain, &Lists::default(), 0);
+        assert_eq!(url(&d0), homepage);
+        let d1 = at(next(d0, repo()), &plain, &dead, 1);
+        assert_eq!(url(&d1), "https://github.com/o/r");
+        assert_eq!(lines_of(&d1), [("home.example", Reason::Gone)]);
+        // A maintainer looked at the homepage on day 10, and it resolved.
+        let allowed = policy_from(SOURCES, &format!("{page_key} 2027-01-04\n"), "");
+        let d10 = at(next(d1, repo()), &allowed, &Lists::default(), 10);
+        assert_eq!(url(&d10), homepage);
+        // Day 60: it is gone again, and the line gets that day.
+        let d60 = at(next(d10, repo()), &allowed, &dead, 60);
+        assert_eq!(url(&d60), "https://github.com/o/r");
+        assert_eq!(d60.delisted[0].since, day(60), "{homepage}");
+        // Day 61: somebody registered the name. The maintainer's day is older than the takedown.
+        let d61 = at(next(d60, repo()), &allowed, &Lists::default(), 61);
+        assert_eq!(url(&d61), "https://github.com/o/r", "{homepage}");
+    }
+}
+
+#[test]
+fn a_second_takedown_of_an_app_that_has_a_line_of_its_own_renews_it() {
+    let (mut previous, today) = steady();
+    previous.push(stored_from("good.example", "homebrew"));
+    let mut candidates = today;
+    candidates.push(listing("homebrew", "https://good.example"));
+    // The old line is cleared by a day after it, and a list names the app today.
+    let p = policy_from(SOURCES, "good.example 2026-12-20\n", "");
+    let r = Run {
+        candidates,
+        previous,
+        delisted: vec![delisted_line("good.example", Reason::Gone, days_ago(9))],
+        ..Run::default()
+    };
+    let listed = Lists {
+        domains: "good.example\n",
+        ..Lists::default()
+    };
+    let out = go_with(r, &p, &listed).unwrap();
+    assert!(!keys(&out).contains("good.example"));
+    assert_eq!(
+        out.delisted,
+        [delisted_line("good.example", Reason::ThreatListed, now())]
+    );
+}
+
+#[test]
+fn an_app_that_was_not_in_the_last_catalog_renews_no_line() {
+    let (previous, today) = steady();
+    let mut candidates = today;
+    candidates.push(listing("homebrew", "https://good.example"));
+    // The same, but the app is not in the last catalog: the maintainer's day stays good while a list still names it.
+    let p = policy_from(SOURCES, "good.example 2026-12-20\n", "");
+    let old = delisted_line("good.example", Reason::Gone, days_ago(9));
+    let r = Run {
+        candidates,
+        previous,
+        delisted: vec![old.clone()],
+        ..Run::default()
+    };
+    let listed = Lists {
+        domains: "good.example\n",
+        ..Lists::default()
+    };
+    let out = go_with(r, &p, &listed).unwrap();
+    assert_eq!(out.delisted, [old]);
+}
+
+#[test]
+fn a_line_that_nobody_cleared_keeps_its_reason_and_day() {
+    // The app of the last catalog sits below a line that is still in force. A second reason adds nothing.
+    let (mut previous, today) = steady();
+    previous.push(stored_from("evil.example/app", "homebrew"));
+    let mut candidates = today;
+    candidates.push(listing("homebrew", "https://evil.example/app"));
+    let old = delisted_line("evil.example", Reason::Gone, days_ago(9));
+    let r = Run {
+        candidates,
+        previous,
+        delisted: vec![old.clone()],
+        ..Run::default()
+    };
+    let listed = Lists {
+        domains: "evil.example\n",
+        ..Lists::default()
+    };
+    let out = go_with(r, &policy(), &listed).unwrap();
+    assert_eq!(out.delisted, [old]);
+}
+
+#[test]
+fn of_two_lines_that_cover_a_key_the_later_one_counts() {
+    // The maintainer's day is 2026-12-10, 15 days ago. A takedown older than that is cleared, a later one is not.
+    // Whichever of the two addresses is the later one, and in whatever order the lines come, the later takedown stands.
+    let p = policy_from(SOURCES, "evil.example/app/x 2026-12-10\n", "");
+    let published = |host_days: i64, path_days: i64, flip: bool| {
+        let mut lines = vec![
+            delisted_line("evil.example", Reason::Gone, days_ago(host_days)),
+            delisted_line("evil.example/app", Reason::Gone, days_ago(path_days)),
+        ];
+        if flip {
+            lines.reverse();
+        }
+        let (previous, today) = steady();
+        let mut candidates = today;
+        candidates.push(listing("homebrew", "https://evil.example/app/x"));
+        let r = Run {
+            candidates,
+            previous,
+            delisted: lines,
+            ..Run::default()
+        };
+        let out = go_with(r, &p, &Lists::default()).unwrap();
+        keys(&out).contains("evil.example/app/x")
+    };
+    for flip in [false, true] {
+        assert!(published(20, 20, flip), "both are cleared");
+        assert!(!published(20, 2, flip), "the line below the host is later");
+        assert!(!published(2, 20, flip), "the line of the host is later");
+    }
+}

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::gate::{Judged, Known, Reason, candidate_key, entry_id, judge};
+use crate::gate::{Judged, Known, Reason, candidate_key, entry_id, is_held_down, judge};
 use crate::link::parse_link;
 use crate::policy::Policy;
 use crate::record::{Candidate, Entry, SourceRef, whole_seconds};
@@ -692,12 +692,20 @@ struct Remembering<'a> {
 }
 
 impl Remembering<'_> {
+    /// A bare shared platform is never taken down as a whole: one bad page there says nothing about the rest.
+    fn is_platform(&self, address: &str) -> bool {
+        !address.contains('/') && self.policy.is_shared_host(address)
+    }
+
     fn remember(&mut self, address: &str, reason: Reason, threats: &mut Threats) {
-        if (!address.contains('/') && self.policy.is_shared_host(address))
-            || threats.is_delisted(address)
-        {
+        if self.is_platform(address) || threats.is_delisted(address) {
             return;
         }
+        self.write(address, reason, threats);
+    }
+
+    /// A line for the address with today's reason and day, in place of any line it has.
+    fn write(&mut self, address: &str, reason: Reason, threats: &mut Threats) {
         threats.add_delisted(address, self.now);
         self.lines.insert(
             address.to_owned(),
@@ -709,8 +717,23 @@ impl Remembering<'_> {
         );
     }
 
-    /// What one app adds: its own address, and every dead host it met.
-    fn add_for(&mut self, key: &str, judged: &Judged, threats: &mut Threats) {
+    /// A takedown today of something the last catalog used counts anew when `allow.txt` has cleared every line that
+    /// covers `used`. A maintainer's day only clears what they could have seen, and an older line that still covers the
+    /// address must not hide today's takedown from them.
+    fn renew(&mut self, address: &str, used: &str, reason: Reason, threats: &mut Threats) {
+        if !self.is_platform(address) && !is_held_down(used, self.policy, threats) {
+            self.write(address, reason, threats);
+        }
+    }
+
+    /// What one app adds: its own address, and every dead host it met. `before` is its entry in the last catalog.
+    fn add_for(
+        &mut self,
+        key: &str,
+        judged: &Judged,
+        before: Option<&Entry>,
+        threats: &mut Threats,
+    ) {
         if let Some(reason) = first_takedown_reason(&judged.reasons) {
             let host = host_of(key);
             // A repo that is gone is named by its key. A dead host is named by itself: everything on it is gone.
@@ -720,9 +743,20 @@ impl Remembering<'_> {
                 key
             };
             self.remember(address, reason, threats);
+            // An app that was not in the last catalog renews nothing: a day that a maintainer wrote while a list
+            // still named it stays good.
+            if before.is_some() {
+                self.renew(key, key, reason, threats);
+            }
         }
         for host in &judged.gone_hosts {
             self.remember(host, Reason::Gone, threats);
+            let homepage = before
+                .and_then(|e| parse_link(&e.url, &[]).ok())
+                .filter(|link| &link.host == host);
+            if let Some(link) = homepage {
+                self.renew(host, &link.key, Reason::Gone, threats);
+            }
         }
     }
 }
@@ -865,6 +899,7 @@ fn write_down(
     takedowns: &mut Remembering,
     threats: &mut Threats,
     sources: &mut BTreeMap<String, SourceCount>,
+    stored: &BTreeMap<&str, Stored>,
 ) -> (Vec<Entry>, Vec<Held>) {
     let mut entries: Vec<Entry> = Vec::new();
     let mut held: Vec<Held> = Vec::new();
@@ -892,7 +927,8 @@ fn write_down(
                 });
             }
         }
-        takedowns.add_for(key, judged, threats);
+        let before = stored.get(key.as_str()).map(|s| s.entry);
+        takedowns.add_for(key, judged, before, threats);
     }
     for c in keyless {
         sources.entry(c.source.clone()).or_default().held += 1;
@@ -1038,6 +1074,7 @@ pub fn build(
         &mut takedowns,
         &mut threats,
         &mut sources,
+        &stored,
     );
 
     // Losing too much of the last catalog is a surprise, whatever the reason.

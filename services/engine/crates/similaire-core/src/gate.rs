@@ -170,7 +170,7 @@ struct Listing<'a> {
 }
 
 /// An earlier takedown covers the key, and no line of `allow.txt` with a later day clears it.
-fn is_held_down(key: &str, policy: &Policy, threats: &Threats) -> bool {
+pub(crate) fn is_held_down(key: &str, policy: &Policy, threats: &Threats) -> bool {
     threats
         .delisted_since(key)
         .is_some_and(|since| !policy.clears_takedown(key, since))
