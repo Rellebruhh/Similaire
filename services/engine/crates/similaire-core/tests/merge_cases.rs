@@ -42,6 +42,7 @@ fn policy_from(sources: &str, allow: &str, deny: &str) -> Policy {
         allow,
         deny,
         open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+        ignored_pages: "",
     })
     .unwrap()
 }
@@ -1702,6 +1703,7 @@ fn an_allow_line_with_a_second_word_that_is_no_date_is_a_policy_error() {
             allow: &format!("# c\n{line}\n"),
             deny: "",
             open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+            ignored_pages: "",
         })
         .unwrap_err()
         .to_string();
@@ -1725,6 +1727,7 @@ fn policy_from_result(allow: &str, deny: &str) -> Result<Policy, similaire_core:
         allow,
         deny,
         open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+        ignored_pages: "",
     })
 }
 
@@ -1856,6 +1859,7 @@ fn a_stored_repo_that_a_block_line_refuses_needs_no_record() {
         allow: "",
         deny: "",
         open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+        ignored_pages: "",
     })
     .unwrap();
     let (mut previous, today) = fillers("homebrew", 20, 20);
@@ -2535,6 +2539,7 @@ fn a_value_for_own_pages_must_be_lower_case_with_a_final_slash() {
             allow: "",
             deny: "",
             open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+            ignored_pages: "",
         })
     };
     assert!(with("example.org/items/").is_ok());
@@ -2997,6 +3002,7 @@ fn files_of(_p: &Policy) -> PolicyFiles<'static> {
         allow: "",
         deny: "",
         open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+        ignored_pages: "",
     }
 }
 
@@ -3336,4 +3342,140 @@ fn of_two_lines_that_cover_a_key_the_later_one_counts() {
         assert!(!published(20, 2, flip), "the line below the host is later");
         assert!(!published(2, 20, flip), "the line of the host is later");
     }
+}
+
+// --- fix round 2, ruling T: maintainers have the last word on who names an app -----------------------------------------------
+
+const HIS_PAGE: &str = "https://peerpush.example/stranger";
+const REAL_PAGE: &str = "https://news.example/item?id=1";
+
+fn policy_ignoring(pages: &str) -> Result<Policy, similaire_core::PolicyError> {
+    Policy::parse(&PolicyFiles {
+        ignored_pages: pages,
+        ..files_of(&policy())
+    })
+}
+
+/// An app that a stranger's page renamed: his page led, and the real page is the other source.
+fn renamed_app() -> (Entry, Candidate, Candidate) {
+    let mut before = stored(
+        "good.example",
+        &[("peerpush", HIS_PAGE), ("hackernews", REAL_PAGE)],
+    );
+    before.name = "Fake".into();
+    before.tagline = Some("Fake words".into());
+    let mut his = listing("peerpush", "https://good.example");
+    his.source_url = HIS_PAGE.into();
+    his.name = "Fake".into();
+    his.tagline = Some("Fake words".into());
+    let mut mine = listing("hackernews", "https://good.example");
+    mine.source_url = REAL_PAGE.into();
+    mine.name = "Real".into();
+    mine.tagline = Some("Real words".into());
+    mine.created_at = Some(days_ago(500));
+    (before, his, mine)
+}
+
+fn sources_of(entry: &Entry) -> Vec<&str> {
+    entry.sources.iter().map(|s| s.url.as_str()).collect()
+}
+
+#[test]
+fn a_page_that_renamed_an_app_is_ignored_and_the_app_gets_its_real_name_back() {
+    let (before, his, mine) = renamed_app();
+    let (mut previous, today) = steady();
+    previous.push(before);
+    let mut candidates = today;
+    candidates.extend([his, mine]);
+    // Without the line the page that led keeps leading.
+    let out = go(run(candidates.clone(), previous.clone()));
+    assert_eq!(entry(&out, "good.example").name, "Fake");
+    // With it the real page leads, today and on every later day while his page is still listed.
+    let p = policy_ignoring(&format!("# c\n{HIS_PAGE}\n")).unwrap();
+    let d0 = at(run(candidates.clone(), previous), &p, &Lists::default(), 0);
+    let e = entry(&d0, "good.example");
+    assert_eq!(e.name, "Real");
+    assert_eq!(e.tagline.as_deref(), Some("Real words"));
+    assert_eq!(sources_of(e), [REAL_PAGE]);
+    assert_eq!(d0.sources["peerpush"].listings, 0, "counts for nothing");
+    let d1 = at(next(d0, candidates), &p, &Lists::default(), 1);
+    let e = entry(&d1, "good.example");
+    assert_eq!(e.name, "Real");
+    assert_eq!(sources_of(e), [REAL_PAGE]);
+}
+
+#[test]
+fn an_ignored_page_that_is_silent_today_gets_no_stand_in() {
+    let (before, _, mine) = renamed_app();
+    let (mut previous, today) = steady();
+    previous.push(before);
+    let mut candidates = today;
+    candidates.push(mine);
+    // His source did not answer, so without the line his stored page speaks through a stand-in and keeps the lead.
+    let out = go(run(candidates.clone(), previous.clone()));
+    assert_eq!(entry(&out, "good.example").name, "Fake");
+    let p = policy_ignoring(&format!("{HIS_PAGE}\n")).unwrap();
+    let out = go_with(run(candidates, previous), &p, &Lists::default()).unwrap();
+    let e = entry(&out, "good.example");
+    assert_eq!(e.name, "Real");
+    assert_eq!(sources_of(e), [REAL_PAGE]);
+}
+
+#[test]
+fn an_app_that_only_an_ignored_page_lists_leaves() {
+    let (before, his, _) = renamed_app();
+    let mut before = before;
+    before.sources.truncate(1);
+    let (mut previous, today) = steady();
+    previous.push(before);
+    let mut candidates = today;
+    candidates.push(his);
+    assert!(keys(&go(run(candidates.clone(), previous.clone()))).contains("good.example"));
+    let p = policy_ignoring(&format!("{HIS_PAGE}\n")).unwrap();
+    let out = go_with(run(candidates, previous), &p, &Lists::default()).unwrap();
+    assert!(!keys(&out).contains("good.example"));
+    let left = out.left.iter().find(|l| l.key == "good.example").unwrap();
+    assert!(left.reasons.is_empty(), "it is not held, it is not listed");
+    assert!(
+        out.held
+            .iter()
+            .all(|h| h.key.as_deref() != Some("good.example"))
+    );
+}
+
+#[test]
+fn a_listing_of_an_ignored_page_is_dropped_before_anything_else() {
+    // Undated, so it would start waiting. Ignored, it is not held, not waiting, not new and not counted.
+    let mut young = undated("peerpush", "https://good.example");
+    young.source_url = HIS_PAGE.into();
+    let out = go(run(vec![young.clone()], vec![]));
+    assert!(out.waiting.contains_key("good.example"));
+    let p = policy_ignoring(&format!("{HIS_PAGE}\n")).unwrap();
+    let out = go_with(run(vec![young], vec![]), &p, &Lists::default()).unwrap();
+    assert!(out.entries.is_empty() && out.held.is_empty() && out.waiting.is_empty());
+    assert_eq!(out.new, 0);
+    assert_eq!(
+        out.sources["peerpush"],
+        similaire_core::SourceCount::default()
+    );
+}
+
+#[test]
+fn a_line_of_ignored_pages_that_is_no_https_address_is_an_error_with_file_and_line() {
+    for line in [
+        "http://peerpush.example/stranger",
+        "peerpush.example/stranger",
+        "https://",
+        "https://peerpush.example/a b",
+        "HTTP://peerpush.example/x",
+    ] {
+        let err = policy_ignoring(&format!("# c\n\n{HIS_PAGE}\n{line}\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("policy/ignored_pages.txt") && err.contains("line 4"),
+            "{line}: {err}"
+        );
+    }
+    assert!(policy_ignoring("# only a comment\n\n").is_ok());
 }

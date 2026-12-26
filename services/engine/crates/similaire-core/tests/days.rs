@@ -193,6 +193,7 @@ fn policy() -> Policy {
         allow: "",
         deny: "",
         open_licenses: OPEN,
+        ignored_pages: "",
     })
     .unwrap()
 }

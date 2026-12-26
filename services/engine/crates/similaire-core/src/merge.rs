@@ -147,7 +147,7 @@ enum Standing {
     Named,
     /// It did not answer in full, so it still speaks through the stored entry.
     Silent,
-    /// It answered in full without the app, or its page is gone.
+    /// It answered in full without the app, its page is gone, or a maintainer ignores the page.
     Dropped,
     /// It is not in the policy any more.
     Removed,
@@ -266,6 +266,10 @@ fn standings(
         .sources
         .iter()
         .map(|source| {
+            // A maintainer ignores this page: it is dropped, whatever its source says today.
+            if policy.ignores(&source.url) {
+                return Standing::Dropped;
+            }
             let kind = source.kind.as_str();
             let believed = policy.is_complete(kind) && answered.contains(kind);
             let in_full = kind == GITHUB_SOURCE || (believed && !doubted.contains(kind));
@@ -1030,6 +1034,11 @@ pub fn build(
     } = run;
 
     check_refreshed(&previous, &candidates, policy, &threats)?;
+    // A page that a maintainer ignores counts for nothing, from here on: not as a listing, not as a lookup.
+    let candidates: Vec<Candidate> = candidates
+        .into_iter()
+        .filter(|c| !policy.ignores(&c.source_url))
+        .collect();
     for line in &delisted {
         threats.add_delisted(&line.key, line.since);
     }

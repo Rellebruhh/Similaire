@@ -288,6 +288,7 @@ mod tests {
             allow: "",
             deny: "",
             open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+            ignored_pages: "",
         })
         .unwrap()
     }

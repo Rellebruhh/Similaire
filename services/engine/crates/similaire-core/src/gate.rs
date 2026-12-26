@@ -98,7 +98,7 @@ pub fn entry_id(key: &str) -> String {
 }
 
 /// What `schema/app.schema.json` allows in an `https` address.
-fn fits_https(s: &str) -> bool {
+pub(crate) fn fits_https(s: &str) -> bool {
     s.strip_prefix("https://").is_some_and(|rest| {
         !rest.is_empty()
             && s.chars().count() <= SCHEMA_MAX_URL
@@ -776,6 +776,7 @@ mod tests {
             allow: "",
             deny: "",
             open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+            ignored_pages: "",
         })
         .unwrap()
     }

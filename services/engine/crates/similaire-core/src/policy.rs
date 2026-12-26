@@ -8,7 +8,7 @@ use jiff::tz::TimeZone;
 
 use serde::Deserialize;
 
-use crate::gate::key_with_part;
+use crate::gate::{fits_https, key_with_part};
 use crate::link::parse_link;
 use crate::text::matchable;
 
@@ -24,6 +24,8 @@ pub struct PolicyFiles<'a> {
     pub deny: &'a str,
     /// SPDX identifiers that make an app open source, one per line.
     pub open_licenses: &'a str,
+    /// Pages whose listings count for nothing, one `https://` address per line.
+    pub ignored_pages: &'a str,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -35,6 +37,10 @@ pub enum PolicyError {
     },
     #[error("policy/sources.json: {0:?} is not a usable source name")]
     BadSourceName(String),
+    #[error(
+        "policy/ignored_pages.txt, line {line}: is not an https:// address. Write the page the way an entry lists it in `sources`"
+    )]
+    BadIgnoredPage { line: usize },
     #[error(
         "policy/sources.json: own_pages {0:?} must be lower case, start with a host and end with a slash"
     )]
@@ -140,6 +146,8 @@ pub struct Policy {
     deny: Takedowns,
     /// The spelling of each open licence, by its lower-case form.
     open_licenses: HashMap<String, String>,
+    /// Addresses of pages, as an entry lists them in `sources`.
+    ignored_pages: HashSet<String>,
     rank: HashMap<String, usize>,
 }
 
@@ -360,6 +368,18 @@ impl Policy {
             let latest = allow.entry(key).or_insert(day);
             *latest = (*latest).max(day);
         }
+        let mut ignored_pages = HashSet::new();
+        for (i, raw) in files.ignored_pages.lines().enumerate() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            // Not a message with the line: only the number says where it is.
+            if !fits_https(line) {
+                return Err(PolicyError::BadIgnoredPage { line: i + 1 });
+            }
+            ignored_pages.insert(line.to_owned());
+        }
         let shared_hosts: HashSet<String> = list_lines(files.shared_hosts)
             .filter_map(|h| crate::threat::host_name(&h))
             .collect();
@@ -414,6 +434,7 @@ impl Policy {
             open_licenses: list_lines(files.open_licenses)
                 .map(|id| (id.to_lowercase(), id))
                 .collect(),
+            ignored_pages,
             rank,
         })
     }
@@ -443,6 +464,11 @@ impl Policy {
             .copied()
             .flatten()
             .is_some_and(|day| TimeZone::UTC.to_datetime(since).date() <= day)
+    }
+
+    /// A maintainer ignores this page: what it lists counts for nothing, and a stored source at this address is dropped.
+    pub fn ignores(&self, page: &str) -> bool {
+        self.ignored_pages.contains(page)
     }
 
     /// A line of `deny.txt` covers its own address and everything below it. See `Takedowns`.
@@ -515,6 +541,7 @@ mod tests {
             allow: "",
             deny: "",
             open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+            ignored_pages: "",
         }
     }
 
@@ -527,6 +554,7 @@ mod tests {
         real.shared_hosts = include_str!("../../../../../policy/shared_hosts.txt");
         real.allow = include_str!("../../../../../policy/allow.txt");
         real.deny = include_str!("../../../../../policy/deny.txt");
+        real.ignored_pages = include_str!("../../../../../policy/ignored_pages.txt");
         Policy::parse(&real).unwrap();
         let policy = Policy::parse(&files(LIMITS, SOURCES, CATEGORIES)).unwrap();
         assert_eq!(policy.limits.cooling_off_days, 30);

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::Value;
 use similaire_core::{Entry, Pricing, Signals, SourceRef, entry_id};
 
-const POLICY_FILES: [(&str, &str); 9] = [
+const POLICY_FILES: [(&str, &str); 10] = [
     (
         "limits.json",
         include_str!("../../../../../policy/limits.json"),
@@ -41,6 +41,10 @@ const POLICY_FILES: [(&str, &str); 9] = [
     (
         "open_licenses.txt",
         include_str!("../../../../../policy/open_licenses.txt"),
+    ),
+    (
+        "ignored_pages.txt",
+        include_str!("../../../../../policy/ignored_pages.txt"),
     ),
 ];
 
@@ -583,6 +587,114 @@ fn the_policy_files_change_the_result() {
         .unwrap();
     assert_eq!(lic["license"], Value::Null);
     assert_eq!(lic["open_source"], Value::Null);
+}
+
+/// The world of `World::new` with one more listing from `homebrew`.
+fn world_with_listing(name: &str, url: &str) -> World {
+    let world = World::new();
+    let mut file = world.read("work/candidates.ndjson").unwrap();
+    file.push_str(&format!("{}\n", candidate("homebrew", url, name, true)));
+    world.write("work/candidates.ndjson", &file);
+    world
+}
+
+/// What a policy list does to a run: the catalog of the run with the real file, and with the list replaced.
+fn catalog_with_list(world: &World, file: &str, text: Option<&str>) -> Vec<String> {
+    if let Some(text) = text {
+        world.write(&format!("policy/{file}"), text);
+    }
+    let output = world.run(&[]);
+    assert_eq!(code(&output), 0, "{}", self::text(&output.stderr));
+    catalog_keys(world)
+}
+
+#[test]
+fn shared_hosts_txt_keeps_one_bad_page_from_condemning_the_rest_of_its_host() {
+    // A threat list names one page of a shared platform. Without the list of shared hosts it names all of it.
+    let app = "sites.google.com/view/good".to_owned();
+    for (list, published) in [(None, true), (Some("# nobody\n"), false)] {
+        let world = world_with_listing("Good", "https://sites.google.com/view/good");
+        world.write(
+            "work/threats/urls.txt",
+            "https://sites.google.com/view/evil\n",
+        );
+        let keys = catalog_with_list(&world, "shared_hosts.txt", list);
+        assert_eq!(keys.contains(&app), published, "{list:?}");
+        assert_eq!(
+            report(&world)["reasons"]["threat_listed"] == 1,
+            !published,
+            "{list:?}"
+        );
+    }
+}
+
+#[test]
+fn lures_txt_holds_an_app_with_bait_text() {
+    for (list, published) in [(None, false), (Some("# no phrases\n"), true)] {
+        let world = world_with_listing("Free keygen", "https://bait.example");
+        let keys = catalog_with_list(&world, "lures.txt", list);
+        assert_eq!(
+            keys.contains(&"bait.example".to_owned()),
+            published,
+            "{list:?}"
+        );
+        assert_eq!(report(&world)["reasons"]["lure_text"] == 1, !published);
+    }
+}
+
+#[test]
+fn blocked_links_txt_holds_an_app_with_a_bad_link() {
+    for (list, published) in [(None, false), (Some("# no links\n"), true)] {
+        let world = world_with_listing("Short", "https://bit.ly/abc");
+        let keys = catalog_with_list(&world, "blocked_links.txt", list);
+        assert_eq!(
+            keys.contains(&"bit.ly/abc".to_owned()),
+            published,
+            "{list:?}"
+        );
+        assert_eq!(report(&world)["reasons"]["bad_url"] == 1, !published);
+    }
+}
+
+#[test]
+fn ignored_pages_txt_drops_the_listings_of_a_page() {
+    // The young app waits. When its page is ignored it is no listing at all: not waiting, not held, not counted.
+    let world = World::new();
+    assert_eq!(code(&world.run(&[])), 0);
+    assert_eq!(report(&world)["waiting"], 1);
+    assert_eq!(report(&world)["sources"]["hackernews"]["listings"], 1);
+    let world = World::new();
+    world.write(
+        "policy/ignored_pages.txt",
+        "# a page that gave an app a wrong name\nhttps://hackernews.example/young\n",
+    );
+    assert_eq!(code(&world.run(&[])), 0);
+    let report = report(&world);
+    assert_eq!(report["waiting"], 0);
+    assert_eq!(report["held"], serde_json::json!([]));
+    assert_eq!(report["sources"]["hackernews"]["listings"], 0);
+    assert_eq!(world.read("work/state/waiting.ndjson").unwrap(), "");
+}
+
+#[test]
+fn a_line_of_ignored_pages_that_is_no_https_address_is_an_error_with_file_and_line() {
+    for line in [
+        "http://zzleak.example/page",
+        "zzleak.example/page",
+        "https://",
+    ] {
+        let world = World::new();
+        world.write("policy/ignored_pages.txt", &format!("# note\n{line}\n"));
+        refused(
+            &world,
+            &[],
+            &["policy/ignored_pages.txt", "line 2"],
+            "zzleak",
+        );
+    }
+    let world = World::new();
+    world.remove("policy/ignored_pages.txt");
+    refused(&world, &[], &["policy/ignored_pages.txt"], "zzleak");
 }
 
 #[test]

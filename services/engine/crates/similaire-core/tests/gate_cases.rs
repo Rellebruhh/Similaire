@@ -60,6 +60,7 @@ fn fixture() -> Fixture {
         allow: &raw.allow.join("\n"),
         deny: &raw.deny.join("\n"),
         open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+        ignored_pages: "",
     })
     .unwrap();
     let threats = Threats::new(
@@ -181,6 +182,7 @@ fn env_limits(
         allow,
         deny,
         open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+        ignored_pages: "",
     })
     .unwrap();
     let threats = Threats::new(domains, urls, gone_keys, gone_hosts, &policy);
@@ -276,6 +278,7 @@ fn misspelled_policy_fields_are_errors() {
             allow: "",
             deny: "",
             open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+            ignored_pages: "",
         })
     };
     assert!(files(LIMITS).is_ok());
@@ -1465,6 +1468,7 @@ fn policy_with(allow: &str, deny: &str) -> Result<Policy, similaire_core::Policy
         allow,
         deny,
         open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+        ignored_pages: "",
     })
 }
 
@@ -2035,6 +2039,7 @@ fn a_duplicate_category_slug_is_a_policy_error() {
         allow: "",
         deny: "",
         open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+        ignored_pages: "",
     });
     assert!(result.is_err());
 }
