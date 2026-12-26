@@ -1,0 +1,11 @@
+User-agent: *
+Disallow: /dashboard
+Disallow: /dashboard/
+Allow: /api/og
+Disallow: /api
+Disallow: /api/
+Disallow: /auth
+Disallow: /auth/
+Disallow: /go/
+
+Sitemap: https://www.tinylaunch.com/sitemap.xml
