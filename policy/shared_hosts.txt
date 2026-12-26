@@ -12,13 +12,11 @@ github.com
 gitlab.com
 gitlab.freedesktop.org
 gitlab.gnome.org
-hf-mirror.com
 huggingface.co
 invent.kde.org
 launchpad.net
 npmjs.com
 pypi.org
-raw.githack.com
 raw.githubusercontent.com
 sourceforge.io
 sourceforge.net

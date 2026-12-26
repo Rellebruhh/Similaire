@@ -491,6 +491,9 @@ mod tests {
         );
         // An owner page is one segment: on a shared host that names no repo, now as before.
         assert!(!t.lists(&link("https://github.com/evil-owner/some-repo")));
+        // The page itself is still held: only a repo's front page names no file.
+        assert!(t.lists(&link("https://github.com/evil-owner")));
+        assert!(t.lists(&link("https://github.com/Evil-Owner/")));
         assert!(t.lists(&link("https://github.com/deep-owner/deep-repo")));
         assert!(t.lists(&link("https://github.com/deep-owner/deep-repo/wiki/home")));
         assert!(!t.lists(&link("https://github.com/deep-owner/other-repo")));
@@ -515,6 +518,26 @@ mod tests {
         assert!(!t.lists(&link("https://github.com/")));
         // The host itself is the shared platform, not a listed name.
         assert!(!t.lists(&link("https://codeload.github.com/")));
+    }
+
+    #[test]
+    fn a_listed_file_in_a_gitee_project_holds_every_page_of_it() {
+        let shared = include_str!("../../../../../policy/shared_hosts.txt");
+        let t = threats(
+            "",
+            "https://gitee.com/ev/rp/releases/download/v1/x.exe",
+            shared,
+        );
+        for raw in [
+            "https://gitee.com/ev/rp",
+            "https://gitee.com/ev/rp/tree/master",
+            "https://gitee.com/ev/rp/wikis",
+            "https://gitee.com/EV/RP.git",
+        ] {
+            assert!(t.lists(&link(raw)), "{raw}");
+        }
+        assert!(!t.lists(&link("https://gitee.com/ev/other")));
+        assert!(!t.lists(&link("https://gitee.com/")));
     }
 
     #[test]
@@ -547,8 +570,6 @@ mod tests {
             "webhook.site",
             "limewire.com",
             "docsend.com",
-            "hf-mirror.com",
-            "raw.githack.com",
             "busybox.net",
             "live.sysinternals.com",
             "genspark.ai",
