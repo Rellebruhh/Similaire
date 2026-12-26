@@ -168,3 +168,27 @@ func TestHostsJustWithinTheLimitAreStillRead(t *testing.T) {
 		t.Fatal("a Cyrillic label of 40 letters is fine")
 	}
 }
+
+// The limit on the host as written, with no timing: a soft hyphen is two bytes and the conversion takes it away, so the
+// host is good.example whatever their number, and only the limit decides.
+func TestHostLongerThan1000BytesIsRefusedAndOneOf1000IsRead(t *testing.T) {
+	const soft = "\u00ad" // two bytes
+	atLimit := "good" + strings.Repeat(soft, 494) + ".example"
+	overLimit := "good" + strings.Repeat(soft, 500) + ".example"
+	if len(atLimit) != 1000 || len(overLimit) != 1012 {
+		t.Fatalf("the hosts are %d and %d bytes", len(atLimit), len(overLimit))
+	}
+	link, host, ok := threats.CleanLink("https://" + atLimit + "/")
+	if !ok || host != "good.example" || link != "https://good.example/" {
+		t.Fatalf("a host of 1000 bytes: %q, %q, %v", link, host, ok)
+	}
+	if got, ok := threats.HostOf(atLimit); !ok || got != "good.example" {
+		t.Fatalf("HostOf of 1000 bytes: %q, %v", got, ok)
+	}
+	if link, host, ok := threats.CleanLink("https://" + overLimit + "/"); ok || link != "" || host != "" {
+		t.Fatalf("a host of 1012 bytes was read: %q, %q", link, host)
+	}
+	if got, ok := threats.HostOf(overLimit); ok {
+		t.Fatalf("HostOf of 1012 bytes was read: %q", got)
+	}
+}
