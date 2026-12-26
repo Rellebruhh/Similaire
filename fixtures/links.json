@@ -1,0 +1,432 @@
+[
+ {
+  "raw": "https://evil.example\\",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://ev%69l.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://ev\til.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://ev\nil.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://ev\ril.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil.example\t/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil.example/\n",
+  "link": "https://evil.example/",
+  "host": "evil.example"
+ },
+ {
+  "raw": "https://good.example\\@evil.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https:/evil.example",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https:evil.example",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https:///evil.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "//evil.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "evil.example",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "evil.example/path",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "   ",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://user:pw@evil.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://user@evil.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://:@evil.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil.example:8443/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil.example:/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil.example:80/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil.example:0443/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "http://evil.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "HTTP://evil.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "ftp://evil.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "file:///etc/passwd",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "javascript:alert(1)",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "mailto:a@evil.example",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://1.2.3.4/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://[::1]/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://[2001:db8::1]:443/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://127.1/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://0x7f.0x1/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://0x7f.1/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://2130706433/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://localhost/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://intranet/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil..example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://.evil.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil.example../",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://-evil.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil-.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://under_score.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://www.com/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://www./",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://exa mple.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil.example/a b",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil.example/a\u00a0b",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil.example/\u0001",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil.example/\u0000",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil.example/a\\b",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil.example/?q=\\",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://ev%41il.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil%2eexample/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil.example%2f/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil.example%00/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://ev\u200bil.example/",
+  "link": "https://evil.example/",
+  "host": "evil.example"
+ },
+ {
+  "raw": "https://evil\u3002example/",
+  "link": "https://evil.example/",
+  "host": "evil.example"
+ },
+ {
+  "raw": "https://xn--zzzz.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://*.evil.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://evil$.example/",
+  "link": null,
+  "host": null
+ },
+ {
+  "raw": "https://good.example/",
+  "link": "https://good.example/",
+  "host": "good.example"
+ },
+ {
+  "raw": "https://good.example",
+  "link": "https://good.example/",
+  "host": "good.example"
+ },
+ {
+  "raw": "https://good.example?x=1",
+  "link": "https://good.example/?x=1",
+  "host": "good.example"
+ },
+ {
+  "raw": "  https://good.example/  ",
+  "link": "https://good.example/",
+  "host": "good.example"
+ },
+ {
+  "raw": "\thttps://good.example/\n",
+  "link": "https://good.example/",
+  "host": "good.example"
+ },
+ {
+  "raw": "https://www.Good.example/App/Page?x=1&y=2#frag",
+  "link": "https://www.good.example/App/Page?x=1&y=2",
+  "host": "good.example"
+ },
+ {
+  "raw": "HTTPS://Evil.Example./x",
+  "link": "https://evil.example/x",
+  "host": "evil.example"
+ },
+ {
+  "raw": "HtTpS://WWW.EVIL.EXAMPLE/",
+  "link": "https://www.evil.example/",
+  "host": "evil.example"
+ },
+ {
+  "raw": "https://evil.example:443/x",
+  "link": "https://evil.example/x",
+  "host": "evil.example"
+ },
+ {
+  "raw": "https://github.com/Owner/Repo",
+  "link": "https://github.com/Owner/Repo",
+  "host": "github.com"
+ },
+ {
+  "raw": "https://a.b.c.d.example.co.uk/x/y?z=1",
+  "link": "https://a.b.c.d.example.co.uk/x/y?z=1",
+  "host": "a.b.c.d.example.co.uk"
+ },
+ {
+  "raw": "https://www.www.example.com/",
+  "link": "https://www.www.example.com/",
+  "host": "www.example.com"
+ },
+ {
+  "raw": "https://good-1.example-2.com/",
+  "link": "https://good-1.example-2.com/",
+  "host": "good-1.example-2.com"
+ },
+ {
+  "raw": "https://evil.example/%41%2f",
+  "link": "https://evil.example/%41%2f",
+  "host": "evil.example"
+ },
+ {
+  "raw": "https://\uff45\uff56\uff49\uff4c.example/",
+  "link": "https://evil.example/",
+  "host": "evil.example"
+ },
+ {
+  "raw": "https://\u043f\u0440\u0438\u043c\u0435\u0440.example/",
+  "link": "https://xn--e1afmkfd.example/",
+  "host": "xn--e1afmkfd.example"
+ },
+ {
+  "raw": "https://\u041f\u0420\u0418\u041c\u0415\u0420.example/",
+  "link": "https://xn--e1afmkfd.example/",
+  "host": "xn--e1afmkfd.example"
+ },
+ {
+  "raw": "https://stra\u00dfe.example/",
+  "link": "https://xn--strae-oqa.example/",
+  "host": "xn--strae-oqa.example"
+ },
+ {
+  "raw": "https://ev\u00adil.example/",
+  "link": "https://evil.example/",
+  "host": "evil.example"
+ },
+ {
+  "raw": "https://m\u00fcnchen.de/",
+  "link": "https://xn--mnchen-3ya.de/",
+  "host": "xn--mnchen-3ya.de"
+ },
+ {
+  "raw": "https://xn--mnchen-3ya.de/",
+  "link": "https://xn--mnchen-3ya.de/",
+  "host": "xn--mnchen-3ya.de"
+ },
+ {
+  "raw": "https://\u65e5\u672c\u8a9e.jp/",
+  "link": "https://xn--wgv71a119e.jp/",
+  "host": "xn--wgv71a119e.jp"
+ }
+]

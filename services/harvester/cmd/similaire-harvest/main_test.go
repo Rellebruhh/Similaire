@@ -13,7 +13,7 @@ const root = "../../../../"
 const feeds = `[
  {"name":"cert-pl","entries":60000,"fetched_at":"2026-12-26T02:00:00Z"},
  {"name":"phishing-database","entries":200000,"fetched_at":"2026-12-26T02:00:10Z"},
- {"name":"urlhaus","entries":5000,"fetched_at":"2026-12-26T02:00:20Z"}
+ {"name":"urlhaus","entries":25000,"fetched_at":"2026-12-26T02:00:20Z"}
 ]`
 
 func folders(t *testing.T, feedsJSON string) (work, dist string) {

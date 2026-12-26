@@ -33,7 +33,7 @@ var fetched = time.Date(2026, 12, 26, 2, 0, 0, 0, time.UTC)
 
 func lists() []threats.Status {
 	return []threats.Status{
-		{Name: "urlhaus", Entries: 5000, FetchedAt: fetched},
+		{Name: "urlhaus", Entries: 25000, FetchedAt: fetched},
 		{Name: "cert-pl", Entries: 60000, FetchedAt: fetched},
 		{Name: "phishing-database", Entries: 200000, FetchedAt: fetched},
 	}
@@ -514,17 +514,17 @@ func TestVerifyNeedsTheRequiredLists(t *testing.T) {
 		return threats.Status{Name: name, Entries: entries, FetchedAt: fetched}
 	}
 	// Exactly min_entries from policy/feeds.json is enough. The DNS filter is a service, not a list.
-	complete := []threats.Status{status("cert-pl", 50000), status("phishing-database", 150000), status("urlhaus", 1000)}
+	complete := []threats.Status{status("cert-pl", 50000), status("phishing-database", 150000), status("urlhaus", 20000)}
 	if _, err := Verify(with(complete), schemaDir, WithFeeds(feedsFile)); err != nil {
 		t.Fatalf("a complete set was refused: %v", err)
 	}
 	for name, list := range map[string][]threats.Status{
 		"no URLhaus":                {status("cert-pl", 60000), status("phishing-database", 200000)},
-		"no CERT Polska":            {status("phishing-database", 200000), status("urlhaus", 5000)},
-		"no phishing database":      {status("cert-pl", 60000), status("urlhaus", 5000)},
+		"no CERT Polska":            {status("phishing-database", 200000), status("urlhaus", 25000)},
+		"no phishing database":      {status("cert-pl", 60000), status("urlhaus", 25000)},
 		"only a list we don't need": {status("something-else", 5000)},
-		"a list that is too short":  {status("cert-pl", 49999), status("phishing-database", 200000), status("urlhaus", 5000)},
-		"URLhaus too short":         {status("cert-pl", 60000), status("phishing-database", 200000), status("urlhaus", 999)},
+		"a list that is too short":  {status("cert-pl", 49999), status("phishing-database", 200000), status("urlhaus", 25000)},
+		"URLhaus too short":         {status("cert-pl", 60000), status("phishing-database", 200000), status("urlhaus", 19999)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := with(list)
