@@ -250,6 +250,8 @@ func shortReason(err error) string {
 func openReadOnly(path string) (*sql.DB, error) {
 	q := url.Values{}
 	q.Set("mode", "ro")
+	// Without this SQLite also reads a catalog.sqlite-wal next to the file, which is neither hashed nor published.
+	q.Set("immutable", "1")
 	q.Add("_pragma", "trusted_schema(0)")
 	q.Add("_pragma", "query_only(1)")
 	q.Add("_pragma", "temp_store(MEMORY)")

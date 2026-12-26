@@ -1067,3 +1067,278 @@ func TestLargeCatalog(t *testing.T) {
 		t.Errorf("verifying used %d MB, the limit is 1 GB", maxRSS(t)>>20)
 	}
 }
+
+// SQLite also reads a catalog.sqlite-wal that lies next to the database, even when the header of the database says that
+// it has none. Such a file is neither hashed nor published, so it must not be able to change what catalog.sqlite says.
+func TestVerifyReadsTheFileItHashed(t *testing.T) {
+	dir := built(t)
+	path := filepath.Join(dir, "catalog.sqlite")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	for _, q := range []string{
+		`PRAGMA journal_mode = WAL`,
+		`PRAGMA wal_autocheckpoint = 0`,
+		`UPDATE apps SET url = 'https://evil.example/' WHERE key = 'obsidian.md'`,
+		`PRAGMA wal_checkpoint(TRUNCATE)`,                                        // the file itself has the wrong link now
+		`UPDATE apps SET url = 'https://obsidian.md/' WHERE key = 'obsidian.md'`, // only the -wal has the right one
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	files := map[string][]byte{}
+	for _, name := range []string{"catalog.sqlite", "catalog.sqlite-wal"} {
+		if files[name], err = os.ReadFile(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil { // closing cleans up, so both files are put back by hand
+		t.Fatal(err)
+	}
+	files["catalog.sqlite"][18], files["catalog.sqlite"][19] = 1, 1 // the header says: no -wal in use
+	for name, data := range files {
+		write(t, dir, name, data)
+	}
+	refresh(t, dir)
+	mustFail(t, dir, "the column url of apps differs")
+}
+
+// A row as the contract of docs/CONTRACT.md promises it, written out by hand: Build and Verify work out a row with the
+// same code, so neither of them can notice a column that is wrong on both sides.
+type row struct {
+	key, name string
+	cols      map[string]any // by column, as SQLite hands them back
+	cats      []string
+	search    [4]any // name, tagline, tags and categories of apps_fts
+}
+
+func TestColumnsSayWhatTheEntrySays(t *testing.T) {
+	yes, no := true, false
+	text := func(s string) *string { return &s }
+	entries := []made{
+		{ // every column has a value of its own, so that a swap or a column in the wrong place shows
+			Key: "full.example/tool", Name: "Full Tool", Tagline: text("Does everything"), URL: "https://full.example/",
+			RepoURL: text("https://github.com/full/tool"), OpenSource: &yes, License: text("MIT"), Pricing: "freemium",
+			Categories: []string{"productivity", "developer-tools"}, Tags: []string{"cli", "go"},
+			Signals:     map[string]any{"stars": 1001, "hn_points": 22, "users": 333333, "last_activity_at": "2026-12-20T01:02:03Z", "archived": true},
+			Sources:     []map[string]string{{"kind": "github", "url": "https://github.com/full/tool"}},
+			FirstSeenAt: "2026-11-05T00:00:00Z", CheckedAt: "2026-12-25T06:07:08Z",
+		},
+		{ // everything that may be empty is
+			Key: "empty.example", Name: "Empty", URL: "https://empty.example/", Pricing: "unknown", Categories: []string{"uncategorized"},
+			Tags:        []string{},
+			Signals:     map[string]any{"stars": nil, "hn_points": nil, "users": nil, "last_activity_at": nil, "archived": false},
+			Sources:     []map[string]string{{"kind": "hackernews", "url": "https://news.ycombinator.com/item?id=1"}},
+			FirstSeenAt: "2026-12-01T00:00:00Z", CheckedAt: "2026-12-25T00:00:00Z",
+		},
+		{ // nothing is not the same as zero or false
+			Key: "closed.example", Name: "Closed", Tagline: text("Zero is a number"), URL: "https://closed.example/", OpenSource: &no,
+			Pricing: "paid", Categories: []string{"games"}, Tags: []string{},
+			Signals:     map[string]any{"stars": 0, "hn_points": 0, "users": 0, "last_activity_at": nil, "archived": false},
+			Sources:     []map[string]string{{"kind": "hackernews", "url": "https://news.ycombinator.com/item?id=2"}},
+			FirstSeenAt: "2026-12-02T00:00:00Z", CheckedAt: "2026-12-24T00:00:00Z",
+		},
+	}
+	want := map[string]row{
+		"full.example/tool": {
+			cols: map[string]any{
+				"key": "full.example/tool", "name": "Full Tool", "tagline": "Does everything", "url": "https://full.example/",
+				"repo_url": "https://github.com/full/tool", "open_source": int64(1), "license": "MIT", "pricing": "freemium",
+				"stars": int64(1001), "hn_points": int64(22), "users": int64(333333), "last_activity_at": "2026-12-20T01:02:03Z",
+				"archived": int64(1), "first_seen_at": "2026-11-05T00:00:00Z", "checked_at": "2026-12-25T06:07:08Z",
+			},
+			cats:   []string{"developer-tools", "productivity"},
+			search: [4]any{"Full Tool", "Does everything", "cli go", "productivity developer-tools"},
+		},
+		"empty.example": {
+			cols: map[string]any{
+				"key": "empty.example", "name": "Empty", "tagline": nil, "url": "https://empty.example/", "repo_url": nil,
+				"open_source": nil, "license": nil, "pricing": "unknown", "stars": nil, "hn_points": nil, "users": nil,
+				"last_activity_at": nil, "archived": int64(0), "first_seen_at": "2026-12-01T00:00:00Z", "checked_at": "2026-12-25T00:00:00Z",
+			},
+			cats:   []string{"uncategorized"},
+			search: [4]any{"Empty", nil, "", "uncategorized"},
+		},
+		"closed.example": {
+			cols: map[string]any{
+				"key": "closed.example", "name": "Closed", "tagline": "Zero is a number", "url": "https://closed.example/", "repo_url": nil,
+				"open_source": int64(0), "license": nil, "pricing": "paid", "stars": int64(0), "hn_points": int64(0), "users": int64(0),
+				"last_activity_at": nil, "archived": int64(0), "first_seen_at": "2026-12-02T00:00:00Z", "checked_at": "2026-12-24T00:00:00Z",
+			},
+			cats:   []string{"games"},
+			search: [4]any{"Closed", "Zero is a number", "", "games"},
+		},
+	}
+	var lines []string
+	for _, e := range entries {
+		e.ID = contract.ID(e.Key)
+		raw, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, string(raw))
+		r := want[e.Key]
+		r.cols["id"], r.cols["entry"] = e.ID, string(raw)
+		want[e.Key] = r
+	}
+	dir := inputs(t, catalogOf(lines...), delisted)
+	if err := Build(dir, meta()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := verify(dir); err != nil || n != 3 {
+		t.Fatalf("%d, %v", n, err)
+	}
+	db := openDB(t, dir)
+
+	// The tables of docs/CONTRACT.md, copied from there.
+	for name, sql := range map[string]string{
+		"apps": `CREATE TABLE apps (
+  id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, name TEXT NOT NULL, tagline TEXT, url TEXT NOT NULL, repo_url TEXT,
+  open_source INTEGER, license TEXT, pricing TEXT NOT NULL, stars INTEGER, hn_points INTEGER, users INTEGER,
+  last_activity_at TEXT, archived INTEGER NOT NULL, first_seen_at TEXT NOT NULL, checked_at TEXT NOT NULL, entry TEXT NOT NULL
+) STRICT, WITHOUT ROWID`,
+		"app_categories": `CREATE TABLE app_categories (category TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (category, id)) STRICT, WITHOUT ROWID`,
+		"apps_fts":       `CREATE VIRTUAL TABLE apps_fts USING fts5(id UNINDEXED, name, tagline, tags, categories, tokenize = 'porter unicode61')`,
+	} {
+		var got string
+		if err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE name = ?`, name).Scan(&got); err != nil || got != sql {
+			t.Errorf("%s is\n%s\nand not\n%s (%v)", name, got, sql, err)
+		}
+	}
+	for key, r := range want {
+		id := r.cols["id"]
+		for col, w := range r.cols {
+			var got any
+			if err := db.QueryRow(`SELECT `+col+` FROM apps WHERE key = ?`, key).Scan(&got); err != nil {
+				t.Fatalf("%s, %s: %v", key, col, err)
+			}
+			if got != w {
+				t.Errorf("%s: %s is %v and the entry says %v", key, col, got, w)
+			}
+		}
+		var cats []string
+		rows, err := db.Query(`SELECT category FROM app_categories WHERE id = ? ORDER BY category`, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var c string
+			if err := rows.Scan(&c); err != nil {
+				t.Fatal(err)
+			}
+			cats = append(cats, c)
+		}
+		rows.Close()
+		if strings.Join(cats, ",") != strings.Join(r.cats, ",") {
+			t.Errorf("%s: the categories are %v and the entry says %v", key, cats, r.cats)
+		}
+		var got [4]any
+		if err := db.QueryRow(`SELECT name, tagline, tags, categories FROM apps_fts WHERE id = ?`, id).Scan(&got[0], &got[1], &got[2], &got[3]); err != nil {
+			t.Fatal(err)
+		}
+		if got != r.search {
+			t.Errorf("%s: the search text is %v and the entry says %v", key, got, r.search)
+		}
+	}
+}
+
+// Every row is right, but the search table was made in another way: "habits" no longer finds "habit". Only a comparison
+// of the SQL of the tables sees it.
+func TestVerifyCatchesAnotherTokenizer(t *testing.T) {
+	dir := built(t)
+	tamper(t, dir,
+		`CREATE TABLE copy AS SELECT rowid AS n, * FROM apps_fts`,
+		`DROP TABLE apps_fts`,
+		`CREATE VIRTUAL TABLE apps_fts USING fts5(id UNINDEXED, name, tagline, tags, categories, tokenize = 'unicode61')`,
+		`INSERT INTO apps_fts (rowid, id, name, tagline, tags, categories) SELECT n, id, name, tagline, tags, categories FROM copy`,
+		`DROP TABLE copy`)
+	mustFail(t, dir, "tables of docs/CONTRACT.md")
+}
+
+// stale changes files so that they still make sense together, then makes the manifest say what they say now, except for
+// the checksum of one file. Nothing but that checksum is wrong then.
+func stale(t *testing.T, dir, name string, change func()) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old struct{ Files map[string]fileInfo }
+	if err := json.Unmarshal(raw, &old); err != nil {
+		t.Fatal(err)
+	}
+	change()
+	refresh(t, dir)
+	editFile(t, dir, "manifest.json", func(b []byte) []byte {
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		m["files"].(map[string]any)[name].(map[string]any)["sha256"] = old.Files[name].Sha256
+		out, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	})
+}
+
+// The first test of the checksums changes a byte and the file is no longer valid, so the error that names the file comes
+// from the content. Here the content is as good as before and only the checksum can say that the file is not the one that
+// was published.
+func TestVerifyChecksEveryChecksum(t *testing.T) {
+	t.Run("catalog.ndjson", func(t *testing.T) {
+		dir := built(t)
+		stale(t, dir, "catalog.ndjson", func() {
+			// The same day in both files, one digit later.
+			editFile(t, dir, "catalog.ndjson", func(b []byte) []byte {
+				return bytes.Replace(b, []byte(`"checked_at":"2026-12-25T00:00:00Z"`), []byte(`"checked_at":"2026-12-26T00:00:00Z"`), 1)
+			})
+			tamper(t, dir, `UPDATE apps SET checked_at = '2026-12-26T00:00:00Z', entry = replace(entry, '"checked_at":"2026-12-25T00:00:00Z"', '"checked_at":"2026-12-26T00:00:00Z"') WHERE id = '0154820e0d55e5db62f8547001495613'`)
+		})
+		mustFail(t, dir, "catalog.ndjson: its sha256")
+	})
+	t.Run("delisted.ndjson", func(t *testing.T) {
+		dir := built(t)
+		stale(t, dir, "delisted.ndjson", func() {
+			editFile(t, dir, "delisted.ndjson", func(b []byte) []byte {
+				return bytes.Replace(b, []byte("2026-12-01T"), []byte("2026-12-02T"), 1)
+			})
+		})
+		mustFail(t, dir, "delisted.ndjson: its sha256")
+	})
+	t.Run("catalog.sqlite", func(t *testing.T) {
+		dir := built(t)
+		stale(t, dir, "catalog.sqlite", func() {
+			tamper(t, dir, `UPDATE apps SET checked_at = '2026-12-26T00:00:00Z', entry = replace(entry, '"checked_at":"2026-12-25T00:00:00Z"', '"checked_at":"2026-12-26T00:00:00Z"')`)
+			editFile(t, dir, "catalog.ndjson", func(b []byte) []byte {
+				return bytes.ReplaceAll(b, []byte(`"checked_at":"2026-12-25T00:00:00Z"`), []byte(`"checked_at":"2026-12-26T00:00:00Z"`))
+			})
+		})
+		mustFail(t, dir, "catalog.sqlite: its sha256")
+	})
+}
+
+// The checksum comes before anything else: SQLite never opens a file that the manifest doesn't vouch for.
+func TestVerifyDoesNotOpenAnUnknownDatabase(t *testing.T) {
+	dir := built(t)
+	editFile(t, dir, "catalog.sqlite", func(b []byte) []byte { return make([]byte, len(b)) })
+	mustFail(t, dir, "catalog.sqlite: its sha256")
+}
+
+// A line that is too long ends the reading. What comes after it must not go missing without a word.
+func TestALineThatIsTooLongIsAnError(t *testing.T) {
+	long := strings.Repeat("x", contract.MaxLine) + "\n"
+	dir := inputs(t, append(sample(t), long...), delisted)
+	if err := Build(dir, meta()); err == nil || !strings.Contains(err.Error(), "catalog.ndjson line 39: longer") {
+		t.Errorf("Build: %v", err)
+	}
+	dir = inputs(t, sample(t), delisted+long)
+	if err := Build(dir, meta()); err != nil {
+		t.Fatal(err)
+	}
+	mustFail(t, dir, "delisted.ndjson line 3: ")
+}
