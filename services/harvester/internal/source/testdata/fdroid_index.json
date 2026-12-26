@@ -1,0 +1,148 @@
+{
+ "repo": {
+  "name": {
+   "en-US": "IzzyOnDroid F-Droid Repo"
+  }
+ },
+ "packages": {
+  "app.familygem": {
+   "metadata": {
+    "added": 1750700050000,
+    "lastUpdated": 1788976726000,
+    "categories": [
+     "Science & Education"
+    ],
+    "license": "GPL-3.0-or-later",
+    "sourceCode": "https://github.com/michelesalvador/FamilyGem",
+    "webSite": "https://www.familygem.app/",
+    "name": {
+     "en-US": "Family Gem"
+    },
+    "summary": {
+     "de": "Erstelle Deinen eigenen Stammbaum",
+     "en-US": "Create your own family tree",
+     "hr": "Stvori vlastito obiteljsko stablo",
+     "it": "Crea il tuo albero genealogico"
+    }
+   },
+   "versions": {}
+  },
+  "app.comaps": {
+   "metadata": {
+    "added": 1794163989000,
+    "lastUpdated": 1794163989000,
+    "categories": [
+     "Navigation"
+    ],
+    "license": "Apache-2.0",
+    "sourceCode": "https://codeberg.org/comaps/comaps",
+    "webSite": "https://www.comaps.app/",
+    "name": {
+     "de-DE": "CoMaps – Offline navigieren mit Datenschutz",
+     "en-US": "CoMaps - Hike, Bike, Drive Offline with Privacy"
+    },
+    "summary": {
+     "en-US": "Easy map navigation - Discover more of your journey - Powered by the community"
+    }
+   },
+   "versions": {}
+  },
+  "ca.frozen.rpicameraviewer": {
+   "metadata": {
+    "added": 1547164800000,
+    "lastUpdated": 1547164800000,
+    "categories": [
+     "Multimedia",
+     "Connectivity"
+    ],
+    "license": "MIT",
+    "sourceCode": "https://github.com/ShawnBaker/RPiCameraViewer",
+    "webSite": "http://www.frozen.ca/",
+    "name": {
+     "en-US": "RPi Camera Viewer"
+    },
+    "summary": {
+     "de": "Raw H.264 Streams vom Raspberry Pi abspielen",
+     "en-US": "play a raw H.264 stream from a Raspberry Pi"
+    }
+   },
+   "versions": {}
+  },
+  "acab.naiveha.subrosa": {
+   "metadata": {
+    "added": 1791029802000,
+    "lastUpdated": 1794941001000,
+    "categories": [
+     "Security"
+    ],
+    "license": "Apache-2.0",
+    "sourceCode": "https://github.com/naive-HA/subrosa",
+    "name": {
+     "en-US": "sub rosa by naiveHA"
+    },
+    "summary": {
+     "en-US": "Program the static password and/or OpenPGP keys to your hardware security key"
+    }
+   },
+   "versions": {}
+  },
+  "com.aurora.store": {
+   "metadata": {
+    "added": 1778694517000,
+    "lastUpdated": 1798224696000,
+    "categories": [
+     "System"
+    ],
+    "license": "GPL-3.0-or-later",
+    "sourceCode": "https://gitlab.com/AuroraOSS/AuroraStore",
+    "webSite": "https://auroraoss.com",
+    "name": {
+     "en-US": "Aurora Store"
+    },
+    "summary": {
+     "ar": "عميل FOSS غير رسمي لـ Google Play بتصميم أنيق وخصوصية",
+     "az-AZ": "Zərif dizaynı və məxfiliyi ilə Google Play üçün qeyri-rəsmi FOSS qəbuledici",
+     "ca": "Client de codi obert per a Google Play amb un disseny elegant i privacitat",
+     "cs-CZ": "Neoficiální FOSS klient pro Google Play s elegantním designem a soukromím",
+     "da-DK": "En uofficiel FOSS klient til Google Play med et elegant design og privatliv",
+     "de-DE": "Inoffizieller FOSS-Client für Google Play mit elegantem Design und Datenschutz",
+     "el-GR": "Ανεπίσημη εφαρμογή FOSS για το Google Play με κομψό σχεδιασμό & ιδιωτικότητα",
+     "en-US": "An unofficial FOSS client to Google Play with an elegant design and privacy",
+     "es-ES": "Un cliente FOSS no oficial para Google Play con diseño elegante y privacidad",
+     "et": "Elegantse kujundusega ja privaatne mitteametlik ning vaba Google Play klient",
+     "fi-FI": "Epävirallinen ja yksityinen FOSS-asiakas Google Playlle siistillä ulkoasulla",
+     "fr-FR": "Un client libre non officiel pour Google Play, de conception élégante et respect",
+     "gl-ES": "Un cliente FOSS non oficial para Google Play cun deseño elegante e privacidade",
+     "hi": "सुंदर डिज़ाइन और गोपनीयता के साथ Google Play का एक अनौपचारिक FOSS क्लाइंट",
+     "hr": "Neslužbeni FOSS klijent za Google Play s elegantnim dizajnom i privatnošću",
+     "hu-HU": "Nem hivatalos FOSS Google Play-kliens elegáns megjelenéssel és adatvédelemmel",
+     "id": "Klien FOSS tidak resmi untuk Google Play dengan privasi dan desain yang elegan",
+     "it-IT": "Un client open-source non ufficiale per Google Play elegante e riservato",
+     "ja-JP": "優雅なデザインとプライバシーを備えた Google 非公式 FOSS クライアント",
+     "ko-KR": "우아한 디자인과 개인 정보 보호를 제공하는 Google Play의 비공식 FOSS 클라이언트",
+     "kw": "Unn kliens ansodhogel rydh rag Google Play gans unn desin afinys ha privetter",
+     "lo-LA": "ຄລາຍແອນ FOSS ທີ່ບໍ່ເປັນທາງການສຳລັບ Google Play ທີ່ມີການອອກແບບທີ່ສວຍງາມ ແລະ ເນັ້ນ",
+     "lv": "Neoficiāls FOSS Google Play klients ar gaumīgu izskatu un privātumu",
+     "ms-MY": "Klien FOSS tak rasmi untuk Google Play dengan reka bentuk yang elegan dan privas",
+     "pa": "ਇੱਕ ਸ਼ਾਨਦਾਰ ਡਿਜ਼ਾਈਨ ਅਤੇ ਗੋਪਨੀਯਤਾ ਦੇ ਨਾਲ Google Play ਲਈ ਇੱਕ ਅਣਅਧਿਕਾਰਤ FOSS ਕਲਾਇੰਟ",
+     "pl-PL": "Nieoficjalny FOSS klient sklepu Google Play z eleganckim wyglądem i prywatnością",
+     "pt": "Um cliente FOSS do Google Play com um design elegante e privacidade",
+     "pt-BR": "Um cliente FOSS do Google Play com privacidade e um design elegante",
+     "ro": "Un client FOSS neoficial pentru conectare la Google Play cu o interfață modernă",
+     "ru-RU": "Неофициальный FOSS клиент для Google Play с элегантным дизайном и приватностью",
+     "sc": "Cliente FOSS no ufitziale de Google Play cun disinnu elegante e riservadesa",
+     "sk": "Neoficiálny FOSS alternatíva k Google Play s elegantným dizajnom a súkromie",
+     "sq": "Një klient FOSS jozyrtar për Google Play, me një skicim elegant dhe privatësi",
+     "sr": "Незванични FOSS клијент за Google Play с елегантним дизајном и приватношћу",
+     "sv-SE": "En inofficiell FOSS-klient för Google Play med elegant design och integritet",
+     "ta-IN": "நேர்த்தியான வடிவமைப்பு மற்றும் தனியுரிமையுடன் Google Play க்கு அதிகாரப்பூர்வமற்ற",
+     "tr-TR": "Google Play için şık bir tasarım ve gizlilik ile resmi olmayan FOSS istemci",
+     "uk": "Неофіційний вільний клієнт для Google Play з елегантним дизайном та приватністю",
+     "zh-CN": "Google Play的非官方自由/开源软件客户端，拥有优雅的设计和隐私",
+     "zh-TW": "Google Play 非官方 FOSS 客戶端，設計雅致兼具隱私"
+    }
+   },
+   "versions": {}
+  }
+ }
+}

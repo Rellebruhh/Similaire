@@ -1,0 +1,26 @@
+[
+ {
+  "id": "hotkeysplus-obsidian",
+  "name": "Hotkeys++",
+  "description": "Additional hotkeys to do common things.",
+  "repo": "argenos/hotkeysplus-obsidian"
+ },
+ {
+  "id": "nldates-obsidian",
+  "name": "Natural Language Dates",
+  "description": "Create date-links based on natural language.",
+  "repo": "community-archive/nldates"
+ },
+ {
+  "id": "obsidian-git",
+  "name": "Git",
+  "description": "Integrate Git version control with automatic backup and other advanced features.",
+  "repo": "vinzent03/obsidian-git"
+ },
+ {
+  "id": "cloud-netdisk",
+  "name": "115 Cloud",
+  "description": "Browse and manage your 115 cloud drive, and expose safe 115 tools to your agent over a local MCP endpoint. - This plugin has not been manually reviewed by Obsidian staff.",
+  "repo": "myskygooglee/cloud-netdisk"
+ }
+]

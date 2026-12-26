@@ -1,0 +1,99 @@
+{
+ "version": 1,
+ "items": [
+  {
+   "name": "-_ICQ",
+   "description": "Retro ICQ-style multi-messenger for WhatsApp and Telegram",
+   "categories": [
+    "Network"
+   ],
+   "license": null,
+   "links": [
+    {
+     "type": "GitHub",
+     "url": "Felix-Helleckes/ICQ"
+    },
+    {
+     "type": "Download",
+     "url": "https://github.com/Felix-Helleckes/ICQ/releases"
+    }
+   ]
+  },
+  {
+   "name": "007-NightFire-Remastered",
+   "description": "007 Remastered: the NightFire and Agent Under Fire PC ports’ launcher: builds each game from your own disc image, its settings, its HD textures",
+   "categories": [
+    "Game"
+   ],
+   "license": "MIT",
+   "links": [
+    {
+     "type": "GitHub",
+     "url": "papand7/007-NightFire-Remastered"
+    },
+    {
+     "type": "Download",
+     "url": "https://github.com/papand7/007-NightFire-Remastered/releases"
+    }
+   ]
+  },
+  {
+   "name": "2Fin",
+   "description": "<p>2Fin keeps your money records in a folder on your own computer, so the app works without a connection.</p>\n<p>It sorts your transactions, tracks your bills and budgets, and helps Australian sole traders prepare their BAS\n      for them to check and lodge. Fin, the app&apos;s assistant, answers questions about your money through a privacy\n      relay that masks account and card numbers first, or through your own provider key.</p>\n<p>Free to start, with paid plans.</p>",
+   "categories": [
+    "Office"
+   ],
+   "license": "LicenseRef-proprietary",
+   "links": [
+    {
+     "type": "Download",
+     "url": "https://updates.ai2fin.com/desktop/2Fin-x86_64.AppImage"
+    }
+   ]
+  },
+  {
+   "name": "Addaps",
+   "description": "Addap’s, join the new wave of internet social browsing",
+   "categories": [
+    "Chat"
+   ],
+   "license": null,
+   "links": null
+  },
+  {
+   "name": "Agent_Farm",
+   "description": "A Blender-rendered 2.5D farm where every AI agent (Claude Code, Codex, Cursor, Gemini, OpenCode, Ollama ...) is a farm animal showing its live status.",
+   "categories": [
+    "Utility"
+   ],
+   "license": "MIT",
+   "links": [
+    {
+     "type": "GitHub",
+     "url": "irons163/agent-farm"
+    },
+    {
+     "type": "Download",
+     "url": "https://github.com/irons163/agent-farm/releases"
+    }
+   ]
+  },
+  {
+   "name": "Agent_GC",
+   "categories": [
+    null
+   ],
+   "license": "MIT",
+   "links": [
+    {
+     "type": "GitHub",
+     "url": "Dimitreee/agent_gc"
+    },
+    {
+     "type": "Download",
+     "url": "https://github.com/Dimitreee/agent_gc/releases"
+    }
+   ]
+  }
+ ]
+}
