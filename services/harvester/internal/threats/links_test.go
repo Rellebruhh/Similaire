@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Rellebruhh/Similaire/services/harvester/internal/threats"
 )
@@ -116,5 +117,54 @@ func TestCleanLinkOfVeryLongAddresses(t *testing.T) {
 	}
 	if _, _, ok := threats.CleanLink("https://good.example/" + strings.Repeat("a", 1000)); !ok {
 		t.Error("a link of 1000 characters is fine")
+	}
+}
+
+// alternating is a label of letters and different Han characters. The punycode step of x/net v0.62.0 took 18 seconds for
+// 30,000 of each (GO-2026-7051).
+func alternating(n int) string {
+	var b strings.Builder
+	for r := rune(0x4e00); r < rune(0x4e00+n); r++ {
+		b.WriteByte('a')
+		b.WriteRune(r)
+	}
+	return b.String() + ".example"
+}
+
+// A host of a megabyte of characters that need work must be refused at once, before the rules of an address bar see it.
+func TestHugeHostsAreRefusedBeforeAnyUnicodeWork(t *testing.T) {
+	for name, host := range map[string]string{
+		"letters and Han": alternating(30_000),
+		"combining marks": "a" + strings.Repeat("́", 500_000) + ".example",
+		"wide letters":    strings.Repeat("ｅ", 350_000) + ".example",
+		"many labels":     strings.Repeat("ü.", 400_000) + "example",
+		"punycode":        "xn--" + strings.Repeat("a", 1<<20) + ".example",
+		"just over limit": strings.Repeat("a", 1001) + ".example",
+		"cyrillic":        strings.Repeat("п", 600) + ".example",
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			if link, h, ok := threats.CleanLink("https://" + host + "/x"); ok || link != "" || h != "" {
+				t.Fatalf("read a link with %d bytes of host", len(host))
+			}
+			if _, ok := threats.HostOf(host); ok {
+				t.Fatalf("HostOf read %d bytes of host", len(host))
+			}
+			if d := time.Since(start); d > 250*time.Millisecond {
+				t.Fatalf("took %v: the host was worked on before it was refused", d)
+			}
+		})
+	}
+}
+
+func TestHostsJustWithinTheLimitAreStillRead(t *testing.T) {
+	// 60 + 1 + 60 + ... the longest name a DNS can have is 253 characters, and its writing may be longer than that.
+	name := strings.Repeat(strings.Repeat("a", 60)+".", 3) + "example"
+	if _, _, ok := threats.CleanLink("https://" + name + "/"); !ok {
+		t.Fatal("a host of 190 characters is fine")
+	}
+	cy := strings.Repeat("п", 40) + ".example" // 80 bytes, 40 letters
+	if _, _, ok := threats.CleanLink("https://" + cy + "/"); !ok {
+		t.Fatal("a Cyrillic label of 40 letters is fine")
 	}
 }

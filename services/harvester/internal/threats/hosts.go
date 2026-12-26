@@ -11,6 +11,10 @@ import (
 	"golang.org/x/net/idna"
 )
 
+// maxRawHost is the longest host, in bytes as written, that CleanLink reads. A name can be 253 characters long when it is
+// converted, and a letter written in another script is a few bytes, and some are removed by the conversion.
+const maxRawHost = 1000
+
 // idnaProfile turns a name with non-Latin letters into its xn-- form the way the gate does: the rules of a browser's
 // address bar, so no rule is stricter than what the gate accepts.
 var idnaProfile = idna.New(
@@ -130,7 +134,9 @@ func CleanLink(raw string) (link, host string, ok bool) {
 	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
 		auth, tail = rest[:end], rest[end:]
 	}
-	if auth == "" || strings.ContainsAny(auth, "@%[]") {
+	// A host of a link has at most 253 characters once it is converted. Longer ones are refused before any Unicode work is
+	// done on them: the rules of an address bar are slow on a host of a megabyte made of combining marks.
+	if auth == "" || len(auth) > maxRawHost || strings.ContainsAny(auth, "@%[]") {
 		return "", "", false
 	}
 	if c := strings.LastIndexByte(auth, ':'); c >= 0 {
