@@ -1,0 +1,7 @@
+# START nuxt-robots (indexable)
+User-agent: *
+Disallow: /*?*sortBy=
+Disallow: /*?*orderBy=
+
+Sitemap: https://www.uneed.best/sitemap_index.xml
+# END nuxt-robots

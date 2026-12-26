@@ -1,0 +1,41 @@
+User-agent: *
+Content-Signal: ai-train=yes, search=yes, ai-input=yes
+Allow: /
+Disallow: /r/
+
+# AI Search Engine Bots - Explicitly allowed (PeerPush is built to be
+# found by AI; the Signals surface is intentionally crawlable). A named group
+# replaces the * group for that crawler (RFC 9309), so it repeats the
+# disallows. /auth/ is blocked only here: its pages are noindex, and Google
+# must be able to crawl them to see that.
+User-agent: GPTBot
+User-agent: OAI-SearchBot
+User-agent: ChatGPT-User
+User-agent: Google-Extended
+User-agent: PerplexityBot
+User-agent: ClaudeBot
+User-agent: anthropic-ai
+User-agent: Applebot-Extended
+User-agent: Bytespider
+User-agent: CCBot
+User-agent: cohere-ai
+User-agent: FacebookBot
+Allow: /
+Disallow: /r/
+Disallow: /auth/
+
+# SEO-tool crawlers - throttled (not blocked), purely for origin load:
+# SemrushBot alone sent ~205k requests in 24h during the 2026-08-10 crawler
+# wave that pushed the host into swap thrash. Crawl-delay keeps their index
+# data flowing at ~1/10th the request rate.
+User-agent: SemrushBot
+Crawl-delay: 10
+Disallow: /r/
+Disallow: /auth/
+
+User-agent: AhrefsBot
+Crawl-delay: 10
+Disallow: /r/
+Disallow: /auth/
+
+Sitemap: https://peerpush.com/sitemap.xml
