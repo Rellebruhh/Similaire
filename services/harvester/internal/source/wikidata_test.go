@@ -462,3 +462,59 @@ func TestWikidataStatsSayWhichLanguageWasChosen(t *testing.T) {
 		t.Errorf("by language %v, several websites %d, per class %v", st.ByLanguage, st.Multi, st.PerClass)
 	}
 }
+
+func TestWikidataTriesAreAMinuteApart(t *testing.T) {
+	// A 503 without Retry-After, twice, then an answer: the client's own pause of a second and four seconds would send a
+	// heavy query three times in five seconds. Every pause, between tries or between queries, must be a minute.
+	srv := &wdServer{}
+	inner := srv.handler()
+	fails := 0
+	h := func(w http.ResponseWriter, r *http.Request) {
+		if fails < 2 {
+			fails++
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		inner(w, r)
+	}
+	_, st, err, _, clock := pgRun(t, readWikidata, "wikidata", h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slept := clock.Slept()
+	if len(slept) != 2+5 {
+		t.Fatalf("pauses %v, want two between tries and five between queries", slept)
+	}
+	for _, d := range slept {
+		if d < time.Minute {
+			t.Errorf("a pause of %v: pauses %v", d, slept)
+		}
+	}
+	if st.Took < 7*time.Minute {
+		t.Errorf("took %v", st.Took)
+	}
+}
+
+func TestWikidataAnswerWithARetryAfterOfASecondIsStillAMinute(t *testing.T) {
+	srv := &wdServer{}
+	inner := srv.handler()
+	fails := 0
+	h := func(w http.ResponseWriter, r *http.Request) {
+		if fails < 1 {
+			fails++
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+			return
+		}
+		inner(w, r)
+	}
+	_, _, err, _, clock := pgRun(t, readWikidata, "wikidata", h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range clock.Slept() {
+		if d < time.Minute {
+			t.Errorf("a pause of %v: %v", d, clock.Slept())
+		}
+	}
+}

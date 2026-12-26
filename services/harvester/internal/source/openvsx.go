@@ -46,7 +46,7 @@ func readOpenVSX(ctx context.Context, c *safehttp.Client, s Source, l Limits, no
 	offset := 0
 	spec := pgList[ovItem]{
 		name: s.Name, min: int64(s.MinUsers),
-		fetch: func() ([]json.RawMessage, bool, error) {
+		fetch: func() (pgPage, error) {
 			q := url.Values{}
 			q.Set("size", "100")
 			q.Set("offset", fmt.Sprint(offset))
@@ -54,22 +54,23 @@ func readOpenVSX(ctx context.Context, c *safehttp.Client, s Source, l Limits, no
 			q.Set("sortOrder", "desc")
 			reply, err := p.get(base+"?"+q.Encode(), nil, ovMaxBytes)
 			if err != nil {
-				return nil, false, err
+				return pgPage{}, err
 			}
 			var answer struct {
-				TotalSize  *int               `json:"totalSize"`
+				TotalSize  *int64             `json:"totalSize"`
 				Extensions *[]json.RawMessage `json:"extensions"`
 			}
 			if err := json.Unmarshal(reply.Body, &answer); err != nil {
-				return nil, false, readError(s.Name, err)
+				return pgPage{}, readError(s.Name, err)
 			}
 			if answer.Extensions == nil {
-				return nil, false, fmt.Errorf("%s: the answer has no list of extensions", s.Name)
+				return pgPage{}, fmt.Errorf("%s: the answer has no list of extensions", s.Name)
 			}
 			// The next page starts after the items that were got, so a server that gives fewer than asked skips none.
 			offset += len(*answer.Extensions)
-			return *answer.Extensions, answer.TotalSize == nil || offset < *answer.TotalSize, nil
+			return pgPage{items: *answer.Extensions, more: answer.TotalSize == nil || int64(offset) < *answer.TotalSize, total: answer.TotalSize}, nil
 		},
+		restart: func() { offset = 0 },
 		handle: func(v ovItem) pgOutcome {
 			o := pgOutcome{score: pgCount(v.Downloads), id: v.Namespace + "/" + v.Name}
 			name := v.DisplayName

@@ -46,7 +46,7 @@ func readFirefox(ctx context.Context, c *safehttp.Client, s Source, l Limits, no
 	page := 0
 	spec := pgList[ffItem]{
 		name: s.Name, min: int64(s.MinUsers),
-		fetch: func() ([]json.RawMessage, bool, error) {
+		fetch: func() (pgPage, error) {
 			page++
 			q := url.Values{}
 			q.Set("type", "extension")
@@ -55,20 +55,22 @@ func readFirefox(ctx context.Context, c *safehttp.Client, s Source, l Limits, no
 			q.Set("page", fmt.Sprint(page))
 			reply, err := p.get(base+"?"+q.Encode(), nil, ffMaxBytes)
 			if err != nil {
-				return nil, false, err
+				return pgPage{}, err
 			}
 			var answer struct {
+				Count   *int64             `json:"count"`
 				Next    *string            `json:"next"`
 				Results *[]json.RawMessage `json:"results"`
 			}
 			if err := json.Unmarshal(reply.Body, &answer); err != nil {
-				return nil, false, readError(s.Name, err)
+				return pgPage{}, readError(s.Name, err)
 			}
 			if answer.Results == nil {
-				return nil, false, fmt.Errorf("%s: the answer has no list of add-ons", s.Name)
+				return pgPage{}, fmt.Errorf("%s: the answer has no list of add-ons", s.Name)
 			}
-			return *answer.Results, answer.Next != nil && strings.TrimSpace(*answer.Next) != "", nil
+			return pgPage{items: *answer.Results, more: answer.Next != nil && strings.TrimSpace(*answer.Next) != "", total: answer.Count}, nil
 		},
+		restart: func() { page = 0 },
 		handle: func(v ffItem) pgOutcome {
 			o := pgOutcome{score: pgCount(v.Users), id: v.Slug}
 			name := ffText(v.Name, v.DefaultLocale)

@@ -51,7 +51,7 @@ func readWordPress(ctx context.Context, c *safehttp.Client, s Source, l Limits, 
 	page := 0
 	spec := pgList[wpItem]{
 		name: s.Name, min: int64(s.MinUsers),
-		fetch: func() ([]json.RawMessage, bool, error) {
+		fetch: func() (pgPage, error) {
 			page++
 			q := url.Values{}
 			q.Set("action", "query_plugins")
@@ -63,22 +63,24 @@ func readWordPress(ctx context.Context, c *safehttp.Client, s Source, l Limits, 
 			}
 			reply, err := p.get(base+"?"+q.Encode(), nil, wpMaxBytes)
 			if err != nil {
-				return nil, false, err
+				return pgPage{}, err
 			}
 			var answer struct {
 				Info struct {
-					Pages *int `json:"pages"`
+					Pages   *int   `json:"pages"`
+					Results *int64 `json:"results"`
 				} `json:"info"`
 				Plugins *[]json.RawMessage `json:"plugins"`
 			}
 			if err := json.Unmarshal(reply.Body, &answer); err != nil {
-				return nil, false, readError(s.Name, err)
+				return pgPage{}, readError(s.Name, err)
 			}
 			if answer.Plugins == nil {
-				return nil, false, fmt.Errorf("%s: the answer has no list of plugins", s.Name)
+				return pgPage{}, fmt.Errorf("%s: the answer has no list of plugins", s.Name)
 			}
-			return *answer.Plugins, answer.Info.Pages == nil || page < *answer.Info.Pages, nil
+			return pgPage{items: *answer.Plugins, more: answer.Info.Pages == nil || page < *answer.Info.Pages, total: answer.Info.Results}, nil
 		},
+		restart: func() { page = 0 },
 		handle: func(v wpItem) pgOutcome {
 			o := pgOutcome{score: pgCount(v.Installs), id: v.Slug}
 			if strings.TrimSpace(v.Name) == "" {

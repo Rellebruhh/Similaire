@@ -58,6 +58,12 @@ type pagedStats struct {
 	PerClass   map[string]int
 	ByLanguage map[string]int
 	Multi      int
+	// Repeats is the number of items that came back on a later page of a list that shifted while it was read, Added the
+	// number of items a second reading found that the first one had not, and TotalChanged says that the total that the
+	// source gives changed between two pages of one reading.
+	Repeats      int
+	Added        int
+	TotalChanged bool
 }
 
 // pager makes the requests of one reader: a pause before every request but the first, a stop at pgMaxPages, and the
@@ -88,7 +94,7 @@ func (p *pager) get(address string, header map[string]string, maxBytes int64) (*
 	}
 	p.asked++
 	p.st.Requests = p.asked
-	reply, err := p.c.Get(p.ctx, address, header, maxBytes)
+	reply, err := p.c.GetPaced(p.ctx, address, header, maxBytes, p.wait)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", p.name, err)
 	}
@@ -111,33 +117,101 @@ type pgOutcome struct {
 	bad bool
 }
 
+// pgPage is what one request of a list gave.
+type pgPage struct {
+	items []json.RawMessage
+	// more says whether the source has more pages after this one.
+	more bool
+	// total is the number of items in the whole list when the source says it, else nil.
+	total *int64
+}
+
 // pgList is one list that is read page by page.
 type pgList[T any] struct {
 	name string
 	// min is the number below which an item is left out, or 0 for a list that has none and ends by itself.
 	min int64
-	// fetch asks the next page. It says whether the source has more pages after this one.
-	fetch func() (items []json.RawMessage, more bool, err error)
+	// fetch asks the next page.
+	fetch func() (pgPage, error)
+	// restart makes fetch begin again at the first page. A list that has a minimum needs it, to be read a second time.
+	restart func()
 	// handle turns one decoded item into an outcome.
 	handle func(v T) pgOutcome
+}
+
+// pgPass is what one reading of a list found.
+type pgPass struct {
+	out  []Candidate
+	ids  []string
+	odd  int
+	reps int
+	// shifted says that the total the source gives changed between two pages.
+	shifted bool
 }
 
 // pgWalk reads a list to its end and returns what it found, before the ends that every reader shares (conclude).
 //
 // The order of a list sorted by a number can be off by a few places, so the first small item is not the end: the reading
 // stops after a page on which no item reaches the minimum. An item that comes back on a later page, because the list
-// shifted while it was read, is dropped. A list that ends without one item below the minimum was cut off, and is an error. One item that does not fit never fails the source, but more than l.MaxSourceLossRatio of all items do.
+// shifted while it was read, is dropped. But a list that shifts skips an item for every one it repeats, and a skipped app
+// of a complete source leaves the catalog for a day. So a reading that dropped a repeat, or saw the total change, is
+// followed by a second one, and what the first did not have is added after it. Where both have an item the first stays.
+// There is no third reading.
+//
+// A list ends only next to a small item: when the source says there are no more pages, or gives an empty page, the page
+// that ended the list must have had an item below the minimum. Otherwise the list was cut off, and is an error. One item
+// that does not fit never fails the source, but more than l.MaxSourceLossRatio of all items do.
 func pgWalk[T any](spec pgList[T], l Limits, st *pagedStats) ([]Candidate, error) {
-	var (
-		out   []Candidate
-		odd   int
-		below bool // an item below the minimum was seen: the list did go down that far
-		seen  = map[string]bool{}
-	)
-	for {
-		raw, more, err := spec.fetch()
+	first, err := pgRead(spec, &st.storeStats)
+	if err != nil {
+		return nil, err
+	}
+	st.Repeats, st.TotalChanged = first.reps, first.shifted
+	if err := tooOdd(first.odd, st.Items, l); err != nil {
+		return nil, fmt.Errorf("%s: %w", spec.name, err)
+	}
+	out := first.out
+	if spec.min > 0 && spec.restart != nil && (first.reps > 0 || first.shifted) {
+		spec.restart()
+		// The second reading's own numbers are thrown away: its items are mostly the first one's again.
+		var second storeStats
+		again, err := pgRead(spec, &second)
 		if err != nil {
 			return nil, err
+		}
+		have := make(map[string]bool, len(first.ids))
+		for _, id := range first.ids {
+			have[id] = true
+		}
+		for i, id := range again.ids {
+			if !have[id] {
+				out = append(out, again.out[i])
+				st.Added++
+			}
+		}
+	}
+	return out, nil
+}
+
+// pgRead is one reading of a list from its first page to its end.
+func pgRead[T any](spec pgList[T], st *storeStats) (pgPass, error) {
+	var (
+		res    pgPass
+		seen   = map[string]bool{}
+		total  *int64
+		onLast bool // the last page that was read had an item below the minimum
+	)
+	for {
+		page, err := spec.fetch()
+		if err != nil {
+			return pgPass{}, err
+		}
+		raw, more := page.items, page.more
+		if page.total != nil {
+			if total != nil && *total != *page.total {
+				res.shifted = true
+			}
+			total = page.total
 		}
 		if len(raw) == 0 {
 			more = false
@@ -146,13 +220,13 @@ func pgWalk[T any](spec pgList[T], l Limits, st *pagedStats) ([]Candidate, error
 		items, n := decodeEach[T](raw)
 		if len(raw) > 0 && len(items) == 0 {
 			// Nothing says whether the minimum was reached on this page, so the list must not end here.
-			return nil, fmt.Errorf("%s: none of the %d items of a page fits the format: the format has probably changed", spec.name, len(raw))
+			return pgPass{}, fmt.Errorf("%s: none of the %d items of a page fits the format: the format has probably changed", spec.name, len(raw))
 		}
-		odd += n
+		res.odd += n
 		for range n {
 			st.leave(leftOdd)
 		}
-		reached := false
+		reached, below := false, false
 		for _, v := range items {
 			o := spec.handle(v)
 			if spec.min > 0 {
@@ -167,31 +241,31 @@ func pgWalk[T any](spec pgList[T], l Limits, st *pagedStats) ([]Candidate, error
 			if o.left != "" {
 				st.leave(o.left)
 				if o.bad {
-					odd++
+					res.odd++
 				}
 				continue
 			}
 			if seen[o.id] {
 				st.leave(leftRepeated)
+				res.reps++
 				continue
 			}
 			seen[o.id] = true
-			out = append(out, o.cand)
+			res.out = append(res.out, o.cand)
+			res.ids = append(res.ids, o.id)
 		}
+		onLast = below
 		if spec.min > 0 && len(items) > 0 && !reached {
 			break
 		}
 		if !more {
-			if spec.min > 0 && !below {
-				return nil, fmt.Errorf("%s: %w", spec.name, errEndedEarly)
+			if spec.min > 0 && !onLast {
+				return pgPass{}, fmt.Errorf("%s: %w", spec.name, errEndedEarly)
 			}
 			break
 		}
 	}
-	if err := tooOdd(odd, st.Items, l); err != nil {
-		return nil, fmt.Errorf("%s: %w", spec.name, err)
-	}
-	return out, nil
+	return res, nil
 }
 
 // pgSegment says whether s can stand as one part of a path, written out as it is, without leaving its place.

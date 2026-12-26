@@ -117,6 +117,21 @@ func (p pgStore) small(id string) pgItem { return pgItem{id: id, score: p.min - 
 
 func (p pgStore) odd() pgItem { return pgItem{id: "odd", raw: json.RawMessage(`42`)} }
 
+// name is the name the reader gives an item of this store.
+func (it pgItem) name(p pgStore) string {
+	switch p.name {
+	case "WordPress":
+		return pgLabel(it, "Plugin "+it.id)
+	case "Firefox":
+		return pgLabel(it, "Addon "+it.id)
+	case "OpenVSX":
+		return pgLabel(it, "Extension "+it.id)
+	case "MCPRegistry":
+		return pgLabel(it, "Server "+it.id)
+	}
+	return pgLabel(it, "Space "+it.id)
+}
+
 func pgLabel(it pgItem, fallback string) string {
 	if it.label != "" {
 		return it.label
@@ -146,7 +161,7 @@ func pgStores() []pgStore {
 							"active_installs": it.score, "added": "2020-01-02", "last_updated": "2026-12-01 3:04pm GMT", "tags": map[string]string{"seo": "SEO"},
 						})
 					}
-					pgJSON(w, map[string]any{"info": map[string]any{"page": n, "pages": len(pages), "results": 100 * len(pages)}, "plugins": items})
+					pgJSON(w, map[string]any{"info": map[string]any{"page": n, "pages": len(pages), "results": pgTotal(pages)}, "plugins": items})
 				}
 			},
 		},
@@ -178,7 +193,7 @@ func pgStores() []pgStore {
 					if n < len(pages) {
 						next = fmt.Sprintf("https://addons.mozilla.org/api/v5/addons/search/?page=%d", n+1)
 					}
-					pgJSON(w, map[string]any{"page_size": 50, "page_count": len(pages), "count": 50 * len(pages), "next": next, "results": items})
+					pgJSON(w, map[string]any{"page_size": 50, "page_count": len(pages), "count": pgTotal(pages), "next": next, "results": items})
 				}
 			},
 		},
@@ -285,6 +300,15 @@ func pgStores() []pgStore {
 			},
 		},
 	}
+}
+
+// pgTotal is the number of items of all pages, which the sources that give a total say.
+func pgTotal(pages [][]pgItem) int {
+	n := 0
+	for _, p := range pages {
+		n += len(p)
+	}
+	return n
 }
 
 func pgIDs(list []Candidate) []string {

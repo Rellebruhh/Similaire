@@ -50,14 +50,14 @@ func readMCPRegistry(ctx context.Context, c *safehttp.Client, s Source, l Limits
 	used := map[string]bool{"": true}
 	spec := pgList[mcpItem]{
 		name: s.Name,
-		fetch: func() ([]json.RawMessage, bool, error) {
+		fetch: func() (pgPage, error) {
 			address := base + "?version=latest&limit=100"
 			if cursor != "" {
 				address += "&cursor=" + url.QueryEscape(cursor)
 			}
 			reply, err := p.get(address, nil, mcpMaxBytes)
 			if err != nil {
-				return nil, false, err
+				return pgPage{}, err
 			}
 			var answer struct {
 				Servers  *[]json.RawMessage `json:"servers"`
@@ -66,10 +66,10 @@ func readMCPRegistry(ctx context.Context, c *safehttp.Client, s Source, l Limits
 				} `json:"metadata"`
 			}
 			if err := json.Unmarshal(reply.Body, &answer); err != nil {
-				return nil, false, readError(s.Name, err)
+				return pgPage{}, readError(s.Name, err)
 			}
 			if answer.Servers == nil {
-				return nil, false, fmt.Errorf("%s: the answer has no list of servers", s.Name)
+				return pgPage{}, fmt.Errorf("%s: the answer has no list of servers", s.Name)
 			}
 			next := ""
 			if answer.Metadata.NextCursor != nil {
@@ -77,12 +77,12 @@ func readMCPRegistry(ctx context.Context, c *safehttp.Client, s Source, l Limits
 			}
 			if next != "" {
 				if used[next] {
-					return nil, false, fmt.Errorf("%s: %w", s.Name, errRepeatedCursor)
+					return pgPage{}, fmt.Errorf("%s: %w", s.Name, errRepeatedCursor)
 				}
 				used[next] = true
 			}
 			cursor = next
-			return *answer.Servers, next != "", nil
+			return pgPage{items: *answer.Servers, more: next != ""}, nil
 		},
 		handle: func(v mcpItem) pgOutcome {
 			sv := v.Server

@@ -46,26 +46,27 @@ func readHuggingFace(ctx context.Context, c *safehttp.Client, s Source, l Limits
 	}
 	p := newPager(ctx, c, s.Name, pgInterval, &st)
 	defer p.stop()
-	address := base + "?sort=likes&direction=-1&limit=1000&full=true"
+	first := base + "?sort=likes&direction=-1&limit=1000&full=true"
+	address := first
 	used := map[string]bool{}
 	spec := pgList[hfItem]{
 		name: s.Name, min: int64(s.MinLikes),
-		fetch: func() ([]json.RawMessage, bool, error) {
+		fetch: func() (pgPage, error) {
 			reply, err := p.get(address, nil, hfMaxBytes)
 			if err != nil {
-				return nil, false, err
+				return pgPage{}, err
 			}
 			var items []json.RawMessage
 			if err := json.Unmarshal(reply.Body, &items); err != nil {
-				return nil, false, readError(s.Name, err)
+				return pgPage{}, readError(s.Name, err)
 			}
 			current, _ := url.Parse(address)
 			next, ok, err := hfNextLink(reply.Header, current, list0)
 			if err != nil {
-				return nil, false, fmt.Errorf("%s: %w", s.Name, err)
+				return pgPage{}, fmt.Errorf("%s: %w", s.Name, err)
 			}
 			if !ok {
-				return items, false, nil
+				return pgPage{items: items}, nil
 			}
 			// What counts as a cursor is the cursor parameter, or the whole address when there is none.
 			key := next.Query().Get("cursor")
@@ -73,11 +74,15 @@ func readHuggingFace(ctx context.Context, c *safehttp.Client, s Source, l Limits
 				key = next.String()
 			}
 			if used[key] {
-				return nil, false, fmt.Errorf("%s: %w", s.Name, errRepeatedCursor)
+				return pgPage{}, fmt.Errorf("%s: %w", s.Name, errRepeatedCursor)
 			}
 			used[key] = true
 			address = next.String()
-			return items, true, nil
+			return pgPage{items: items, more: true}, nil
+		},
+		restart: func() {
+			address = first
+			used = map[string]bool{}
 		},
 		handle: func(v hfItem) pgOutcome {
 			o := pgOutcome{score: pgCount(v.Likes), id: v.ID}
