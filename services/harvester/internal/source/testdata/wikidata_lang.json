@@ -1,0 +1,427 @@
+{
+ "head": {
+  "vars": [
+   "item",
+   "itemLabel",
+   "itemDescription",
+   "site",
+   "lang"
+  ]
+ },
+ "results": {
+  "bindings": [
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q104856562"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Vega and Vega-Lite visualisation grammars"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "graphics software tools"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://vega.github.io/vega/"
+    },
+    "lang": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q1860"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q104856562"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Vega and Vega-Lite visualisation grammars"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "graphics software tools"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://github.com/vega/vega/tree/main/packages/vega#readme"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q1050986"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "iMacros"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "browser extension"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://community.progress.com/s/products/imacros"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q1050986"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "iMacros"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "browser extension"
+    },
+    "site": {
+     "type": "uri",
+     "value": "http://www.iopus.com/iMacros/"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q1062467"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "TortoiseSVN"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Subversion client, implemented as a Microsoft Windows shell extension"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://tortoisesvn.net/"
+    },
+    "lang": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q188"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q1062467"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "TortoiseSVN"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Subversion client, implemented as a Microsoft Windows shell extension"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://tortoisesvn.net/"
+    },
+    "lang": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q1860"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q1062467"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "TortoiseSVN"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Subversion client, implemented as a Microsoft Windows shell extension"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://tortoisesvn.net/"
+    },
+    "lang": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q7850"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q111606504"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "CastR"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Upgrade your selection process with never-before-seen insights into human perception powered by Artificial Intelligence."
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://castr.ai/"
+    },
+    "lang": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q1860"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q111606637"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "FaceReality"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "The Future of Facial Aesthetic Treatments"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://face-reality.com/"
+    },
+    "lang": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q1860"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q111658974"
+    },
+    "itemLabel": {
+     "type": "literal",
+     "value": "Q111658974"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://www.spetz.co.il/"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q1116614"
+    },
+    "itemLabel": {
+     "type": "literal",
+     "value": "Q1116614"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "screen reader software for Windows"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://nvaccess.org"
+    },
+    "lang": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q1860"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q111668613"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Polypad"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Scriptable Textpad"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://polypad.io"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q111732244"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Wixie"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Sandbox App"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://www.wixie.com/"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q111909368"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Rocker RStudio"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Integrated development environment for R"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://www.rocker-project.org/"
+    },
+    "lang": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q1860"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q11192716"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Bruce"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Python application software"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://sites.google.com/site/r1chardj0n3s/bruce"
+    },
+    "lang": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q1860"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q100235499"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "FinePrint"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "print previewer software"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://fineprint.com/fp/"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q100732661"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Str3amup! software"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://www8.garmin.com/support/download_details.jsp?id=15458"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q1007558"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Galaxium"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Instant messaging client for Linux"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://code.google.com/archive/p/galaxium/"
+    },
+    "lang": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q1860"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q101250889"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Piskel"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "web- and desktop- software application for the creation of still and animated pixel art"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://piskelapp.com"
+    },
+    "lang": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q1860"
+    }
+   }
+  ]
+ }
+}

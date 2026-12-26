@@ -1,0 +1,95 @@
+{
+ "page_size": 50,
+ "page_count": 2690,
+ "count": 134463,
+ "next": "https://addons.mozilla.org/api/v5/addons/search/?page=2&page_size=50&sort=users&type=extension",
+ "previous": null,
+ "results": [
+  {
+   "slug": "ublock-origin",
+   "name": {
+    "de": "uBlock Origin",
+    "en-US": "uBlock Origin",
+    "fr": "uBlock Origin",
+    "ja": "uBlock Origin"
+   },
+   "summary": {
+    "de": "Endlich ein effizienter Blocker. Prozessor-freundlich und bescheiden beim Speicherbedarf.",
+    "en-US": "Finally, an efficient wide-spectrum content blocker. Easy on CPU and memory.",
+    "fr": "Un bloqueur de nuisances efficace, qui ménagera votre processeur et votre mémoire vive.",
+    "ja": "高効率ブロッカーが遂に登場。CPUとメモリーの負担を抑えます。"
+   },
+   "default_locale": "en-US",
+   "created": "2015-04-25T07:26:22Z",
+   "last_updated": "2026-12-25T20:36:58Z",
+   "average_daily_users": 11569186,
+   "categories": [
+    "privacy-security"
+   ]
+  },
+  {
+   "slug": "adblock-plus",
+   "name": {
+    "de": "Adblock Plus",
+    "en-US": "Adblock Plus",
+    "fr": "Adblock Plus",
+    "ja": "Adblock Plus"
+   },
+   "summary": {
+    "de": "Blockiere Werbeanzeigen auf Sites wie Facebook, YouTube und anderen Sites mit diesem kostenlosen Adblocker für Firefox. Adblock Plus blockiert störende Anzeigen und unterstützt Sites, indem unaufdringliche Werbung nicht blockiert wird (einstellbar).",
+    "en-US": "One of the most popular free ad blockers for Firefox. Block annoying ads on sites like Facebook, YouTube and all other websites.\n\nAdblock Plus blocks all annoying ads, and supports websites by not blocking unobtrusive ads by default (configurable).",
+    "fr": "Bloque les publicités gênantes sur Facebook, YouTube et d'autres sites grâce à ce bloqueur de publicité pour Firefox. \n\nAdblock Plus bloque les publicités gênantes et aide les sites en ne bloquant pas les publicités non intrusives (configurable).",
+    "ja": "このFirefox用の無料広告ブロッカーで、FacebookやYouTubeなどのサイトやその他のウェブサイトの迷惑な広告をブロックしましょう。\n\nAdblock Plusはすべての迷惑な広告をブロックし、控えめな広告をデフォルトで許可することでウェブサイトをサポートします（設定可能）。"
+   },
+   "default_locale": "en-US",
+   "created": "2006-01-17T07:28:30Z",
+   "last_updated": "2026-12-22T12:57:48Z",
+   "average_daily_users": 2891093,
+   "categories": [
+    "privacy-security"
+   ]
+  },
+  {
+   "slug": "privacy-badger17",
+   "name": {
+    "de": "Privacy Badger",
+    "en-US": "Privacy Badger",
+    "fr": "Privacy Badger"
+   },
+   "summary": {
+    "de": "Lernt automatisch, versteckte Tracker zu blockieren. Entwickelt von der EFF, um Unternehmen daran zu hindern, Sie auszuspionieren.",
+    "en-US": "You need more than an ad blocker. Stop companies from spying on you with an extension developed by member-supported digital rights nonprofit EFF.",
+    "fr": "Bloque les traceurs cachés. Crée par la FFÉ, OSBL de défense des droits numériques, pour empêcherspying on you."
+   },
+   "default_locale": "en-US",
+   "created": "2014-05-01T18:23:16Z",
+   "last_updated": "2026-09-15T19:36:07Z",
+   "average_daily_users": 1920160,
+   "categories": [
+    "privacy-security"
+   ]
+  },
+  {
+   "slug": "adguard-adblocker",
+   "name": {
+    "de": "AdGuard Werbeblocker",
+    "en-US": "AdGuard AdBlocker",
+    "fr": "AdGuard AdBlocker",
+    "ja": "AdGuard AdBlocker"
+   },
+   "summary": {
+    "de": "Der Adguard Werbeblocker blockiert jegliche Werbeformen auf allen Webseiten, sogar auf Facebook, Youtube und ähnlichen!",
+    "en-US": "Unmatched adblock extension against advertising and pop-ups. Blocks ads on Facebook, Youtube and all other websites.",
+    "fr": "AdGuard AdBlocker bloque efficacement tous les types de publicité sur toutes les pages Web, même sur Facebook, Youtube, et autres !",
+    "ja": "AdGuardは、広告やポップアップ対処には比類のない広告ブロック拡張機能です。Facebook、YouTubeやその他のサイトで広告をブロックします。"
+   },
+   "default_locale": "en-US",
+   "created": "2014-06-06T04:35:58Z",
+   "last_updated": "2026-12-23T05:33:44Z",
+   "average_daily_users": 1911063,
+   "categories": [
+    "privacy-security"
+   ]
+  }
+ ]
+}

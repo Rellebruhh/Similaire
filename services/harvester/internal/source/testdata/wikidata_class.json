@@ -1,0 +1,135 @@
+{
+ "head": {
+  "vars": [
+   "item",
+   "itemLabel",
+   "itemDescription",
+   "site",
+   "ended",
+   "siteEnd"
+  ]
+ },
+ "results": {
+  "bindings": [
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q71681"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://www.xfire.com/"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Xfire"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Entertainment outlet covering gaming news as well as movies and TV."
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q80689"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://microsoft.com/microsoft-365/access"
+    },
+    "itemLabel": {
+     "type": "literal",
+     "value": "Q80689"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "database manager part of the Microsoft 365 package"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q80911"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://outlook.office.com"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Microsoft Outlook"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "email service developed as part of Microsoft 365"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q117882"
+    },
+    "site": {
+     "type": "uri",
+     "value": "https://www.systat.com"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "SYSTAT"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "statistics and statistical graphics software package"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q117882"
+    },
+    "site": {
+     "type": "uri",
+     "value": "http://www.systat.de/"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "SYSTAT"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "statistics and statistical graphics software package"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q131522"
+    },
+    "site": {
+     "type": "uri",
+     "value": "http://www.fluxbox.org/"
+    },
+    "itemLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Fluxbox"
+    },
+    "itemDescription": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "open source window manager for the X11 system"
+    }
+   }
+  ]
+ }
+}

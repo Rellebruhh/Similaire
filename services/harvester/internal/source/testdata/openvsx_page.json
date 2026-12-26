@@ -1,0 +1,51 @@
+{
+ "offset": 0,
+ "totalSize": 26077,
+ "extensions": [
+  {
+   "name": "pyrefly",
+   "namespace": "meta",
+   "displayName": "Pyrefly - Python Language Tooling",
+   "description": "Python autocomplete, typechecking, code navigation and more! Powered by Pyrefly, an open-source language server",
+   "downloadCount": 100352112,
+   "deprecated": false,
+   "timestamp": "2026-12-15T22:31:08.501207Z"
+  },
+  {
+   "name": "claude-code",
+   "namespace": "Anthropic",
+   "displayName": "Claude Code for VS Code",
+   "description": "Anthropic’s AI coding agent in your editor. Claude plans, edits across files, runs your tests, and shows diffs you can review.",
+   "downloadCount": 72684895,
+   "deprecated": false,
+   "timestamp": "2026-12-24T04:00:11.990615Z"
+  },
+  {
+   "name": "python",
+   "namespace": "ms-python",
+   "displayName": "Python",
+   "description": "Python language support with extension access points for IntelliSense (Pylance), Debugging (Python Debugger), linting, formatting, refactoring, unit tests, and more.",
+   "downloadCount": 68464901,
+   "deprecated": false,
+   "timestamp": "2026-12-10T03:46:40.460040Z"
+  },
+  {
+   "name": "debugpy",
+   "namespace": "ms-python",
+   "displayName": "Python Debugger",
+   "description": "Python Debugger extension using debugpy.",
+   "downloadCount": 65174951,
+   "deprecated": false,
+   "timestamp": "2026-11-20T19:21:41.346642Z"
+  },
+  {
+   "name": "java",
+   "namespace": "redhat",
+   "displayName": "Language Support for Java(TM) by Red Hat",
+   "description": "Java Linting, Intellisense, formatting, refactoring, Maven/Gradle support and more...",
+   "downloadCount": 49933921,
+   "deprecated": false,
+   "timestamp": "2026-12-25T08:14:45.486237Z"
+  }
+ ]
+}
