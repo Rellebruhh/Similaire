@@ -477,6 +477,14 @@ fn a_stop_writes_nothing() {
         let said = text(&output.stdout);
         assert!(said.starts_with("stopped: "), "{said}");
         assert!(said.contains("source homebrew listings 3"), "{said}");
+        // The sources that sent nothing are the ones a maintainer looks for.
+        assert!(said.contains("source wikidata listings 0"), "{said}");
+        if case == "unchecked" {
+            assert!(
+                said.contains(&similaire_core::entry_id("github.com/o/r")),
+                "{said}"
+            );
+        }
         if case == "removed" {
             assert!(said.contains("3 of the 10 apps"), "{said}");
             assert!(
@@ -489,6 +497,22 @@ fn a_stop_writes_nothing() {
             "{said}"
         );
     }
+}
+
+#[test]
+fn a_failed_write_leaves_no_temporary_file() {
+    let world = World::new();
+    // A folder where `report.json` should go: the move fails after the other files are written.
+    fs::create_dir_all(world.path("out/report.json")).unwrap();
+    let output = world.run(&[]);
+    assert_eq!(code(&output), 1, "{}", text(&output.stderr));
+    let leftovers: Vec<_> = world
+        .written()
+        .into_iter()
+        .map(|(p, _)| p)
+        .filter(|p| p.extension().is_some_and(|e| e == "tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
 }
 
 // --- bad input ----------------------------------------------------------------------------------------------------------

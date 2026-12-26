@@ -49,8 +49,9 @@ pub enum Reason {
     UnverifiedRepo,
 }
 
-/// Whether a key in `allow.txt` clears this reason. It clears `Delisted`, which the caller decides. It never clears a
-/// threat listing, a bad link, an entry in `deny.txt`, a repo that is gone, one nobody looked up or an empty name.
+/// Whether a key in `allow.txt` can clear this reason. For `Delisted` the line also needs a day that is not before the
+/// takedown (`Policy::clears_takedown`). It never clears a threat listing, a bad link, an entry in `deny.txt`, a repo
+/// that is gone, one nobody looked up or an empty name.
 pub fn allow_clears(reason: Reason) -> bool {
     matches!(
         reason,
@@ -163,6 +164,13 @@ struct Listing<'a> {
     dead_home: Option<String>,
 }
 
+/// An earlier takedown covers the key, and no line of `allow.txt` with a later day clears it.
+fn is_held_down(key: &str, policy: &Policy, threats: &Threats) -> bool {
+    threats
+        .delisted_since(key)
+        .is_some_and(|since| !policy.clears_takedown(key, since))
+}
+
 impl<'a> Listing<'a> {
     fn new(c: &'a Candidate, policy: &Policy, threats: &Threats) -> Option<Self> {
         let read = |raw: &Option<String>| {
@@ -182,8 +190,7 @@ impl<'a> Listing<'a> {
             // A name that once lapsed or was taken down can be registered by anyone, so it stays unused until a
             // maintainer clears that very address.
             let homepage = home.filter(|h| {
-                !threats.is_gone_host(&h.host)
-                    && (!threats.is_delisted(&h.key) || policy.allows(&h.key))
+                !threats.is_gone_host(&h.host) && !is_held_down(&h.key, policy, threats)
             });
             (repo.clone()?, homepage, dead_home)
         } else {
@@ -385,7 +392,7 @@ fn key_reasons(
     if policy.denies(key) {
         reasons.insert(Reason::Denied);
     }
-    if threats.is_delisted(key) {
+    if is_held_down(key, policy, threats) {
         reasons.insert(Reason::Delisted);
     }
     if key.starts_with("github.com/") && !listings.iter().any(|l| l.c.source == GITHUB_SOURCE) {
@@ -461,7 +468,7 @@ fn choose_lead<'l, 'a>(
 /// the app is only held as `bad_url` when none is left.
 ///
 /// Every rule is checked, so one answer lists all the problems. Any reason holds the app. A key in `allow.txt` clears
-/// the reasons `allow_clears` names.
+/// the reasons `allow_clears` names, and a takedown only when the line has a day that is not before it.
 ///
 /// A group made only of lookups (`Candidate::lookup`) is judged the same way but gets no entry and no reason for
 /// that: the caller uses it to check apps it already stores.
@@ -490,7 +497,8 @@ pub fn judge(
         &key, &listings, &speakers, known, policy, threats, now,
     ));
     if policy.allows(&key) {
-        reasons.retain(|r| !allow_clears(*r));
+        // A takedown is already weighed against the day of the line when its reason is made.
+        reasons.retain(|r| *r == Reason::Delisted || !allow_clears(*r));
     }
 
     let only_lookups = listings.iter().all(Listing::is_lookup);

@@ -353,8 +353,14 @@ pub fn write_outputs(out: &Path, work: &Path, files: &Outputs) -> std::io::Resul
         }
         temporary.push(temp);
     }
-    for ((path, _), temp) in targets.iter().zip(&temporary) {
-        fs::rename(temp, path)?;
+    for (i, ((path, _), temp)) in targets.iter().zip(&temporary).enumerate() {
+        if let Err(e) = fs::rename(temp, path) {
+            // The ones moved already stay, the rest must not be left behind.
+            for left in temporary.iter().skip(i) {
+                let _ = fs::remove_file(left);
+            }
+            return Err(e);
+        }
     }
     Ok(())
 }

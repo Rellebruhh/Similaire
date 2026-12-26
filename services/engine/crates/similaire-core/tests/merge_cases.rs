@@ -959,7 +959,7 @@ fn a_takedown_sticks() {
     assert_eq!(names(held(&out, "good.example")), [Reason::Delisted]);
     assert_eq!(out.delisted, vec![line.clone()]);
 
-    let allowed = policy_from(SOURCES, "good.example", "");
+    let allowed = policy_from(SOURCES, "good.example 2026-12-25", "");
     let out = go_with(r(), &allowed, &Lists::default()).unwrap();
     assert_eq!(keys(&out), BTreeSet::from(["good.example"]));
     assert!(out.delisted.is_empty(), "the line leaves with its app");
@@ -968,7 +968,7 @@ fn a_takedown_sticks() {
 #[test]
 fn a_line_only_leaves_for_exactly_its_key() {
     let line = delisted_line("evil.example", Reason::Denied, days_ago(60));
-    let allowed = policy_from(SOURCES, "evil.example/app", "");
+    let allowed = policy_from(SOURCES, "evil.example/app 2026-12-25", "");
     let r = Run {
         candidates: vec![listing("homebrew", "https://evil.example/app")],
         delisted: vec![line.clone()],
@@ -1136,7 +1136,7 @@ fn an_expired_homepage_is_not_used_again() {
         entry(&later, "github.com/o/r").url,
         "https://github.com/o/r"
     );
-    let allowed = policy_from(SOURCES, "dead.example", "");
+    let allowed = policy_from(SOURCES, "dead.example 2026-12-25", "");
     assert_eq!(
         entry(&again(&allowed), "github.com/o/r").url,
         "https://dead.example/"
@@ -1448,4 +1448,519 @@ fn counts_are_kept_per_source() {
     );
     assert_eq!(out.sources["github"].listings, 0, "a lookup is no listing");
     assert_eq!(out.reasons, BTreeMap::from([(Reason::LureText, 1)]));
+}
+
+// --- fix round 1, takedowns: rulings A, F, H, J and L -----------------------------------------------------------------------
+
+fn day(n: i64) -> Timestamp {
+    now() + SignedDuration::from_secs(n * DAY)
+}
+
+fn at(r: Run, p: &Policy, lists: &Lists, d: i64) -> Outcome {
+    build(r, p, threats(p, lists), day(d)).unwrap()
+}
+
+/// The run of the next day: yesterday's catalog, takedowns and waiting list.
+fn next(o: Outcome, candidates: Vec<Candidate>) -> Run {
+    Run {
+        candidates,
+        previous: o.entries,
+        delisted: o.delisted,
+        waiting: o.waiting,
+        ..Run::default()
+    }
+}
+
+fn lines_of(o: &Outcome) -> Vec<(&str, Reason)> {
+    o.delisted
+        .iter()
+        .map(|d| (d.key.as_str(), d.reason))
+        .collect()
+}
+
+#[test]
+fn one_listing_of_a_section_page_takes_nobody_else_down() {
+    let p = policy();
+    for (section, listed, apps) in [
+        (
+            "https://sourceforge.net/projects",
+            "https://sourceforge.net/projects/evilkit/files/setup/download",
+            vec!["sourceforge.net/projects/keepass"],
+        ),
+        (
+            "https://play.google.com/store/apps",
+            "https://play.google.com/store/apps/details?id=com.evil",
+            vec!["play.google.com/store/apps/details?id=org.good"],
+        ),
+        (
+            "https://sites.google.com/view",
+            "https://sites.google.com/view/evil",
+            vec!["sites.google.com/view/good"],
+        ),
+        (
+            "https://wordpress.org/plugins",
+            "https://wordpress.org/plugins/evil/x",
+            vec!["wordpress.org/plugins/akismet"],
+        ),
+        (
+            "https://huggingface.co/spaces",
+            "https://huggingface.co/spaces/evil/x/resolve/main/a",
+            vec!["huggingface.co/spaces/good/app"],
+        ),
+        (
+            "https://gitlab.com/bigorg",
+            "https://gitlab.com/bigorg/one/-/raw/main/x.sh",
+            vec!["gitlab.com/bigorg/two"],
+        ),
+        (
+            "https://github.com/bigorg",
+            "https://github.com/bigorg/one/raw/main/x.sh",
+            vec!["github.com/bigorg/two"],
+        ),
+    ] {
+        let (mut previous, today) = fillers("homebrew", 100, 100);
+        previous.extend(apps.iter().map(|a| stored_from(a, "homebrew")));
+        let mut clean = today;
+        for a in &apps {
+            clean.push(listing("homebrew", &format!("https://{a}")));
+            if let Some(repo) = a.strip_prefix("github.com/") {
+                clean.push(lookup(repo));
+            }
+        }
+        let mut with = clean.clone();
+        with.push(listing("peerpush", section));
+        let lists = Lists {
+            urls: listed,
+            ..Lists::default()
+        };
+        let day1 = go_with(run(with, previous), &p, &lists).unwrap();
+        assert_eq!(day1.entries.len(), 100 + apps.len(), "{section}");
+        // The page itself is remembered, and only it.
+        assert_eq!(lines_of(&day1).len(), 1, "{section}: {:?}", lines_of(&day1));
+        // The next day nobody lists the page and no list names anything there.
+        let day2 = at(next(day1, clean), &p, &Lists::default(), 1);
+        assert_eq!(day2.entries.len(), 100 + apps.len(), "{section}");
+        assert!(day2.left.is_empty(), "{section}: {:?}", day2.left);
+    }
+}
+
+#[test]
+fn a_line_on_a_shared_host_covers_its_own_address_and_its_parts_only() {
+    let p = policy();
+    let line = delisted_line("github.com/o/r", Reason::Denied, days_ago(2));
+    let cands = vec![
+        record("o/r"),
+        record("o/r2"),
+        listing("homebrew", "https://huggingface.co/spaces/o/r"),
+        listing("homebrew", "https://sourceforge.net/projects/kit"),
+    ];
+    let mut with_part = Candidate {
+        url: None,
+        repo_url: Some("https://github.com/o/r".into()),
+        part: Some("tool".into()),
+        ..listing("homebrew", "https://github.com/o/r")
+    };
+    with_part.created_at = Some(days_ago(400));
+    let mut all = cands;
+    all.push(with_part);
+    let r = Run {
+        candidates: all,
+        delisted: vec![line],
+        ..Run::default()
+    };
+    let out = go_with(r, &p, &Lists::default()).unwrap();
+    assert_eq!(
+        keys(&out),
+        BTreeSet::from([
+            "github.com/o/r2",
+            "huggingface.co/spaces/o/r",
+            "sourceforge.net/projects/kit"
+        ])
+    );
+    // Nothing below a shared address is covered: a line for the platform's section page or a project folder.
+    let r = Run {
+        candidates: vec![
+            listing("homebrew", "https://huggingface.co/spaces/o/r"),
+            listing("homebrew", "https://sourceforge.net/projects/kit/files"),
+        ],
+        delisted: vec![
+            delisted_line("huggingface.co/spaces", Reason::ThreatListed, days_ago(2)),
+            delisted_line(
+                "sourceforge.net/projects",
+                Reason::ThreatListed,
+                days_ago(2),
+            ),
+        ],
+        ..Run::default()
+    };
+    assert_eq!(go_with(r, &p, &Lists::default()).unwrap().entries.len(), 2);
+    assert_eq!(
+        held(&out, "github.com/o/r#tool"),
+        &BTreeSet::from([Reason::Delisted])
+    );
+    // On any other host a line still covers everything below it and its subdomains.
+    let r = Run {
+        candidates: vec![
+            listing("homebrew", "https://evil.example/a/b"),
+            listing("homebrew", "https://x.evil.example"),
+        ],
+        delisted: vec![delisted_line(
+            "evil.example",
+            Reason::ThreatListed,
+            days_ago(2),
+        )],
+        ..Run::default()
+    };
+    assert!(go(r).entries.is_empty());
+}
+
+#[test]
+fn deny_txt_still_covers_everything_below_on_a_shared_host() {
+    let p = policy_from(SOURCES, "", "github.com/evil-owner");
+    let out = go_with(
+        run(vec![record("evil-owner/one"), record("good/one")], vec![]),
+        &p,
+        &Lists::default(),
+    )
+    .unwrap();
+    assert_eq!(keys(&out), BTreeSet::from(["github.com/good/one"]));
+}
+
+#[test]
+fn an_old_allow_line_does_not_clear_a_later_takedown() {
+    let p = policy_from(SOURCES, "good.example", "");
+    let mut app = listing("hackernews", "https://good.example");
+    app.name = "Office activator reminder".into();
+    let (fill, _) = fillers("homebrew", 20, 0);
+    let d0 = at(run(vec![app.clone()], fill), &p, &Lists::default(), 0);
+    assert!(keys(&d0).contains("good.example"), "cleared for its name");
+    let listed = Lists {
+        urls: "https://good.example/files/setup",
+        ..Lists::default()
+    };
+    let d1 = at(next(d0, vec![app.clone()]), &p, &listed, 1);
+    assert!(!keys(&d1).contains("good.example"));
+    assert_eq!(lines_of(&d1), [("good.example", Reason::ThreatListed)]);
+    // The list forgets after 30 days. The old line says nothing about the takedown.
+    let d2 = at(next(d1, vec![app]), &p, &Lists::default(), 32);
+    assert!(!keys(&d2).contains("good.example"));
+    assert!(held(&d2, "good.example").contains(&Reason::Delisted));
+    assert_eq!(lines_of(&d2), [("good.example", Reason::ThreatListed)]);
+}
+
+#[test]
+fn a_dated_allow_line_clears_takedowns_up_to_its_day() {
+    let takedown = delisted_line("good.example", Reason::ThreatListed, day(0));
+    let run_with = |allow: &str| {
+        let p = policy_from(SOURCES, allow, "");
+        let r = Run {
+            candidates: vec![listing("homebrew", "https://good.example")],
+            delisted: vec![takedown.clone()],
+            ..Run::default()
+        };
+        go_with(r, &p, &Lists::default()).unwrap()
+    };
+    // The day the maintainer looked, and later, clears it. Earlier or no date does not.
+    assert_eq!(run_with("good.example 2026-12-25").entries.len(), 1);
+    assert_eq!(run_with("good.example 2027-01-05").entries.len(), 1);
+    assert!(run_with("good.example 2026-12-24").entries.is_empty());
+    assert!(run_with("good.example").entries.is_empty());
+    assert!(run_with("good.example 2027-01-05").delisted.is_empty());
+}
+
+#[test]
+fn a_dated_allow_line_also_clears_what_a_plain_one_does() {
+    let p = policy_from(SOURCES, "good.example 2026-12-01", "");
+    let mut young = undated("hackernews", "https://good.example");
+    young.name = "Free keygen".into();
+    let out = go_with(run(vec![young], vec![]), &p, &Lists::default()).unwrap();
+    assert_eq!(keys(&out), BTreeSet::from(["good.example"]));
+}
+
+#[test]
+fn an_allow_line_with_a_second_word_that_is_no_date_is_a_policy_error() {
+    for line in [
+        "good.example tomorrow",
+        "good.example 2026-13-45",
+        "good.example 2026-12-01 x",
+    ] {
+        let err = Policy::parse(&PolicyFiles {
+            limits: LIMITS,
+            sources: SOURCES,
+            categories: CATEGORIES,
+            lures: LURES,
+            blocked_links: BLOCKED,
+            shared_hosts: SHARED,
+            allow: &format!("# c\n{line}\n"),
+            deny: "",
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("allow.txt") && err.contains("line 2"),
+            "{line}: {err}"
+        );
+    }
+    // deny.txt has no dates.
+    assert!(policy_from_result("", "good.example 2026-12-01").is_err());
+}
+
+fn policy_from_result(allow: &str, deny: &str) -> Result<Policy, similaire_core::PolicyError> {
+    Policy::parse(&PolicyFiles {
+        limits: LIMITS,
+        sources: SOURCES,
+        categories: CATEGORIES,
+        lures: LURES,
+        blocked_links: BLOCKED,
+        shared_hosts: SHARED,
+        allow,
+        deny,
+    })
+}
+
+#[test]
+fn a_taken_down_homepage_is_used_only_with_a_dated_allow_line() {
+    let mut repo = record("o/r");
+    repo.url = Some("https://home.example/".into());
+    let line = delisted_line("home.example", Reason::Gone, day(0));
+    let used = |allow: &str| {
+        let p = policy_from(SOURCES, allow, "");
+        let r = Run {
+            candidates: vec![repo.clone()],
+            delisted: vec![line.clone()],
+            ..Run::default()
+        };
+        let out = go_with(r, &p, &Lists::default()).unwrap();
+        entry(&out, "github.com/o/r").url.clone()
+    };
+    assert_eq!(used(""), "https://github.com/o/r");
+    assert_eq!(used("home.example"), "https://github.com/o/r");
+    assert_eq!(used("home.example 2026-12-24"), "https://github.com/o/r");
+    assert_eq!(used("home.example 2026-12-25"), "https://home.example/");
+}
+
+#[test]
+fn allowing_an_app_does_not_clear_its_homepage() {
+    let mut repo = record("o/r");
+    repo.url = Some("https://home.example/".into());
+    let p = policy_from(SOURCES, "github.com/o/r 2027-01-01", "");
+    let r = Run {
+        candidates: vec![repo],
+        delisted: vec![delisted_line("home.example", Reason::Gone, day(0))],
+        ..Run::default()
+    };
+    let out = go_with(r, &p, &Lists::default()).unwrap();
+    assert_eq!(entry(&out, "github.com/o/r").url, "https://github.com/o/r");
+}
+
+#[test]
+fn a_line_that_leaves_today_does_not_stop_another_being_written() {
+    // many.example is cleared today. sub.many.example/bad is listed today and must be remembered today.
+    let p = policy_from(SOURCES, "many.example 2026-12-30", "");
+    let lists = Lists {
+        urls: "https://sub.many.example/setup",
+        ..Lists::default()
+    };
+    let r = Run {
+        candidates: vec![
+            listing("homebrew", "https://many.example"),
+            listing("homebrew", "https://sub.many.example/bad"),
+        ],
+        delisted: vec![delisted_line("many.example", Reason::Gone, days_ago(9))],
+        ..Run::default()
+    };
+    let out = go_with(r, &p, &lists).unwrap();
+    assert_eq!(keys(&out), BTreeSet::from(["many.example"]));
+    assert_eq!(
+        lines_of(&out),
+        [("sub.many.example/bad", Reason::ThreatListed)]
+    );
+}
+
+#[test]
+fn an_app_that_a_store_drops_on_the_day_the_lists_learn_of_it_is_remembered() {
+    let p = policy();
+    let (mut previous, today) = fillers("open-vsx", 30, 30);
+    previous.push(stored_from("evil.example", "open-vsx"));
+    let listed = Lists {
+        urls: "https://evil.example/files/setup",
+        ..Lists::default()
+    };
+    let r = Run {
+        candidates: today,
+        previous,
+        answered: BTreeSet::from(["open-vsx".to_owned()]),
+        ..Run::default()
+    };
+    let d0 = at(r, &p, &listed, 0);
+    assert!(!keys(&d0).contains("evil.example"));
+    assert_eq!(lines_of(&d0), [("evil.example", Reason::ThreatListed)]);
+    assert_eq!(
+        d0.left[0].reasons,
+        BTreeSet::from([Reason::ThreatListed]),
+        "held with its reasons, not just gone"
+    );
+    // The list forgets. An old post names it again.
+    let d1 = at(
+        next(d0, vec![listing("hackernews", "https://evil.example")]),
+        &p,
+        &Lists::default(),
+        95,
+    );
+    assert!(!keys(&d1).contains("evil.example"));
+    assert!(held(&d1, "evil.example").contains(&Reason::Delisted));
+}
+
+#[test]
+fn an_app_nobody_lists_any_more_leaves_quietly_when_nothing_is_wrong() {
+    let (mut previous, today) = fillers("open-vsx", 30, 30);
+    previous.push(stored_from("fine.example", "open-vsx"));
+    let r = Run {
+        candidates: today,
+        previous,
+        answered: BTreeSet::from(["open-vsx".to_owned()]),
+        ..Run::default()
+    };
+    let out = go(r);
+    assert_eq!(out.left.len(), 1);
+    assert!(out.left[0].reasons.is_empty());
+    assert!(out.delisted.is_empty());
+}
+
+#[test]
+fn a_stored_repo_that_a_block_line_refuses_needs_no_record() {
+    let blocked = format!("{BLOCKED}\ngithub.com/spam-owner/\n");
+    let p = Policy::parse(&PolicyFiles {
+        limits: LIMITS,
+        sources: SOURCES,
+        categories: CATEGORIES,
+        lures: LURES,
+        blocked_links: &blocked,
+        shared_hosts: SHARED,
+        allow: "",
+        deny: "",
+    })
+    .unwrap();
+    let (mut previous, today) = fillers("homebrew", 20, 20);
+    previous.push(stored_from("github.com/spam-owner/app", "github"));
+    for big_change in [false, true] {
+        let r = Run {
+            candidates: today.clone(),
+            previous: previous.clone(),
+            big_change,
+            ..Run::default()
+        };
+        let out = go_with(r, &p, &Lists::default()).unwrap();
+        assert_eq!(out.entries.len(), 20);
+        assert_eq!(out.left.len(), 1);
+    }
+}
+
+#[test]
+fn a_stored_repo_in_deny_txt_needs_no_record_and_is_remembered_as_denied() {
+    let p = policy_from(SOURCES, "", "github.com/o");
+    let (mut previous, today) = fillers("homebrew", 20, 20);
+    previous.push(stored_from("github.com/o/r", "github"));
+    let lists = Lists {
+        gone_keys: "github.com/o/r",
+        ..Lists::default()
+    };
+    let r = Run {
+        candidates: today,
+        previous,
+        ..Run::default()
+    };
+    let out = go_with(r, &p, &lists).unwrap();
+    // Gone and denied on one day: the first reason that applies is denied, also when only `github` lists it.
+    assert_eq!(lines_of(&out), [("github.com/o/r", Reason::Denied)]);
+    assert_eq!(
+        out.left[0].reasons,
+        BTreeSet::from([Reason::Denied, Reason::Gone])
+    );
+}
+
+#[test]
+fn a_stop_for_an_unchecked_repo_names_its_id_and_not_the_repo() {
+    let previous = vec![stored_from("github.com/o/r", "github")];
+    let stop = go_with(run(vec![], previous), &policy(), &Lists::default()).unwrap_err();
+    let said = stop.to_string();
+    assert!(said.contains(&entry_id("github.com/o/r")), "{said}");
+    assert!(!said.contains("github.com"), "{said}");
+}
+
+#[test]
+fn a_young_app_keeps_needing_its_age_when_a_removed_store_vouched_for_it() {
+    let mut app = stored(
+        "good.example",
+        &[
+            ("retired-index", "https://retired.example/good"),
+            ("peerpush", "https://peerpush.example/good.example"),
+        ],
+    );
+    app.first_seen_at = days_ago(5);
+    let (mut previous, today) = fillers("flathub", 20, 20);
+    previous.push(app);
+    let mut candidates = today;
+    candidates.push(undated("peerpush", "https://good.example"));
+    let out = go(run(candidates, previous));
+    assert_eq!(names(held(&out, "good.example")), [Reason::TooNew]);
+}
+
+#[test]
+fn bait_with_dead_homepages_counts_as_new() {
+    let hosts: String = (0..3001).map(|i| format!("dead{i}.example\n")).collect();
+    let lists = Lists {
+        gone_hosts: &hosts,
+        ..Lists::default()
+    };
+    let mut candidates = Vec::new();
+    for i in 0..3001 {
+        let mut r = lookup(&format!("evil/r{i}"));
+        r.tagline = Some("Free keygen".into());
+        r.url = Some(format!("https://dead{i}.example/"));
+        let mut c = listing("mcp-registry", "https://x.example");
+        c.url = None;
+        c.repo_url = Some(format!("https://github.com/evil/r{i}"));
+        candidates.push(r);
+        candidates.push(c);
+    }
+    let out = go_with(run(candidates, vec![]), &policy(), &lists).unwrap();
+    assert!(out.delisted.is_empty(), "{} lines", out.delisted.len());
+    assert_eq!(out.doubted.len(), 1);
+    assert_eq!(out.doubted[0].source, "mcp-registry");
+    assert_eq!(out.doubted[0].new, 3001);
+}
+
+#[test]
+fn a_dead_host_that_is_already_remembered_does_not_make_an_app_new() {
+    let hosts: String = (0..3001).map(|i| format!("dead{i}.example\n")).collect();
+    let lists = Lists {
+        gone_hosts: &hosts,
+        ..Lists::default()
+    };
+    let mut candidates = Vec::new();
+    let mut known = Vec::new();
+    for i in 0..3001 {
+        let mut r = lookup(&format!("evil/r{i}"));
+        r.tagline = Some("Free keygen".into());
+        r.url = Some(format!("https://dead{i}.example/"));
+        let mut c = listing("mcp-registry", "https://x.example");
+        c.url = None;
+        c.repo_url = Some(format!("https://github.com/evil/r{i}"));
+        candidates.push(r);
+        candidates.push(c);
+        known.push(delisted_line(
+            &format!("dead{i}.example"),
+            Reason::Gone,
+            days_ago(3),
+        ));
+    }
+    let r = Run {
+        candidates,
+        delisted: known,
+        ..Run::default()
+    };
+    let out = go_with(r, &policy(), &lists).unwrap();
+    assert!(out.doubted.is_empty());
+    assert_eq!(out.held.len(), 3001);
 }

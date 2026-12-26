@@ -154,10 +154,12 @@ pub fn summary(outcome: &Outcome, previous: usize, skipped: usize) -> String {
 }
 
 /// What the log says when the run stops.
-pub fn stopped(stop: &Stop, listings: &BTreeMap<String, usize>) -> String {
+pub fn stopped(stop: &Stop, sources: &[String], listings: &BTreeMap<String, usize>) -> String {
     let mut text = String::new();
     let _ = writeln!(text, "stopped: {stop}");
-    for (name, count) in listings {
+    // Every source, also those that sent nothing: they are the ones a maintainer looks for.
+    for name in sources {
+        let count = listings.get(name).copied().unwrap_or_default();
         let _ = writeln!(text, "source {name} listings {count}");
     }
     if let Stop::TooManyRemoved { by_source, .. } = stop {

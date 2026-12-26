@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::gate::{Judged, Known, Reason, candidate_key, judge};
+use crate::gate::{Judged, Known, Reason, candidate_key, entry_id, judge};
+use crate::link::parse_link;
 use crate::policy::Policy;
 use crate::record::{Candidate, Entry, SourceRef, whole_seconds};
 use crate::threat::Threats;
@@ -19,7 +20,8 @@ const SECONDS_PER_DAY: i64 = 86_400;
 /// What takes an app into `delisted`, the first that applies being its reason.
 const TAKEDOWN_REASONS: [Reason; 3] = [Reason::Denied, Reason::ThreatListed, Reason::Gone];
 
-/// An address that was taken down, and what is below it. It stays until `allow.txt` clears an app with exactly this key.
+/// An address that was taken down, and what is below it (see `Takedowns`). It stays until an app with exactly this key is
+/// published, which takes a line in `allow.txt` with a day that is not before `since`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Delisted {
@@ -119,8 +121,8 @@ pub enum Stop {
         previous: usize,
         by_source: BTreeMap<String, SourceLoss>,
     },
-    /// Names a stored app, so it is not part of the message: logs are public.
-    #[error("a repo from the last catalog was not looked up today")]
+    /// The message holds the entry's id, which is no name or address, and a maintainer can look it up.
+    #[error("a repo from the last catalog was not looked up today (entry {})", entry_id(.key))]
     NotRefreshed { key: String },
 }
 
@@ -371,7 +373,8 @@ impl Stored<'_> {
     fn lost_its_reviewed_sources(&self, policy: &Policy) -> bool {
         let (mut had, mut kept) = (false, false);
         for (source, state) in self.entry.sources.iter().zip(&self.states) {
-            if policy.is_reviewed(&source.kind) {
+            // A source that left the policy can't be asked any more, so it counts as one that vouched.
+            if policy.is_reviewed(&source.kind) || policy.source_rank(&source.kind).is_none() {
                 had = true;
                 kept |= state.is_kept();
             }
@@ -446,6 +449,58 @@ fn most_trusted<'c>(group: &'c [Candidate], policy: &Policy) -> Option<&'c Candi
         .or_else(|| group.iter().min_by_key(order))
 }
 
+/// A stored app that no source lists any more is judged once more from its stored entry, as if all its sources were
+/// silent. A store often takes malware down on the very day the lists learn of it, and the app must not come back as
+/// soon as the lists have forgotten it. Only a takedown reason keeps it: otherwise it leaves without a word.
+fn last_look(
+    key: &str,
+    mut group: Vec<Candidate>,
+    stored: &Stored,
+    cx: &Context,
+) -> Option<Decision> {
+    let entry = stored.entry;
+    for source in entry.sources.iter().filter(|s| s.kind != GITHUB_SOURCE) {
+        group.push(stand_in(entry, source));
+    }
+    let (reasons, gone_hosts) = if group.is_empty() {
+        // Only the repo's own record listed it, and there is none today. What is known of the key still applies.
+        let mut reasons = BTreeSet::new();
+        if cx.threats.is_gone(key) {
+            reasons.insert(Reason::Gone);
+        }
+        if cx.policy.denies(key) {
+            reasons.insert(Reason::Denied);
+        }
+        (reasons, BTreeSet::new())
+    } else {
+        let known = Known {
+            first_seen: Some(entry.first_seen_at),
+            published: true,
+        };
+        let judged = judge(&group, &known, cx.policy, cx.threats, cx.now);
+        (judged.reasons, judged.gone_hosts)
+    };
+    if !TAKEDOWN_REASONS.iter().any(|r| reasons.contains(r)) {
+        return None;
+    }
+    Some(Decision {
+        judged: Judged {
+            key: Some(key.to_owned()),
+            entry: None,
+            reasons,
+            gone_hosts,
+        },
+        published: false,
+        new_for: None,
+        listed_by: BTreeSet::new(),
+        source_url: entry
+            .sources
+            .first()
+            .map(|s| s.url.clone())
+            .unwrap_or_default(),
+    })
+}
+
 fn decide(
     key: &str,
     today: Vec<Candidate>,
@@ -457,26 +512,8 @@ fn decide(
     let in_waiting = cx.waiting.get(key);
 
     if group.iter().all(|c| c.lookup) {
-        // A lookup alone is nothing, and a stored app that no source lists any more leaves without a word. Only a repo
-        // that no longer exists under its name has something to answer for.
-        let stored = previous.filter(|_| kept.is_some() && cx.threats.is_gone(key))?;
-        return Some(Decision {
-            judged: Judged {
-                key: Some(key.to_owned()),
-                entry: None,
-                reasons: BTreeSet::from([Reason::Gone]),
-                gone_hosts: BTreeSet::new(),
-            },
-            published: false,
-            new_for: None,
-            listed_by: BTreeSet::new(),
-            source_url: stored
-                .entry
-                .sources
-                .first()
-                .map(|s| s.url.clone())
-                .unwrap_or_default(),
-        });
+        // A lookup alone is nothing. A stored app that no source lists any more leaves, after a last look.
+        return last_look(key, group, previous?, cx);
     }
 
     let known = match (kept, in_waiting) {
@@ -506,7 +543,12 @@ fn decide(
     let in_previous = previous.is_some();
     let would_be_remembered = judged.entry.is_some()
         || judged.reasons.contains(&Reason::TooNew)
-        || TAKEDOWN_REASONS.iter().any(|r| judged.reasons.contains(r));
+        || TAKEDOWN_REASONS.iter().any(|r| judged.reasons.contains(r))
+        // Dead hosts are remembered too, whatever else holds the app.
+        || judged
+            .gone_hosts
+            .iter()
+            .any(|h| !cx.policy.is_shared_host(h) && !cx.threats.is_delisted(h));
     let is_new = !in_previous
         && in_waiting.is_none()
         && !cx.threats.is_delisted(key)
@@ -542,6 +584,16 @@ fn decide(
 
 /// A stored repo has to be looked up again today, or be known to be gone. Otherwise our own collector didn't finish, and
 /// a missing answer must not be read as a deleted app.
+/// A line of `deny.txt` or `blocked_links.txt` refuses the key.
+fn is_refused(key: &str, policy: &Policy) -> bool {
+    policy.denies(key)
+        || parse_link(
+            &format!("https://{}", base_key(key)),
+            policy.blocked_links(),
+        )
+        .is_err()
+}
+
 fn check_refreshed(
     previous: &[Entry],
     candidates: &[Candidate],
@@ -558,6 +610,8 @@ fn check_refreshed(
         .iter()
         .filter(|e| e.key.starts_with("github.com/"))
         .filter(|e| !looked_up.contains(base_key(&e.key)) && !threats.is_gone(&e.key))
+        // A repo that a maintainer refuses needs no record: it leaves, or is held as denied.
+        .filter(|e| !is_refused(&e.key, policy))
         .map(|e| &e.key)
         .min();
     match missing {
@@ -584,7 +638,7 @@ impl Remembering<'_> {
         {
             return;
         }
-        threats.add_delisted(address);
+        threats.add_delisted(address, self.now);
         self.lines.insert(
             address.to_owned(),
             Delisted {
@@ -653,8 +707,8 @@ fn update_waiting(
     }
     let forget_after = i64::from(policy.limits.forget_waiting_after_days) * SECONDS_PER_DAY;
     let mut taken_down = policy.takedowns();
-    for line in delisted.keys() {
-        taken_down.insert(line);
+    for line in delisted.values() {
+        taken_down.insert(&line.key, Some(line.since));
     }
     out.retain(|key, w| {
         now.as_second() - w.last_seen.as_second() <= forget_after && !taken_down.covers(key)
@@ -687,7 +741,7 @@ pub fn build(
 
     check_refreshed(&previous, &candidates, policy, &threats)?;
     for line in &delisted {
-        threats.add_delisted(&line.key);
+        threats.add_delisted(&line.key, line.since);
     }
 
     let mut sources: BTreeMap<String, SourceCount> = policy
@@ -777,7 +831,10 @@ pub fn build(
         let judged = &mut decision.judged;
         match judged.entry.take() {
             Some(entry) => {
-                takedowns.lines.remove(&entry.key);
+                if takedowns.lines.remove(&entry.key).is_some() {
+                    // The line leaves today, and must not shield what is below it from today's takedowns either.
+                    threats.remove_delisted(&entry.key);
+                }
                 for kind in kinds(&entry) {
                     sources.entry(kind.to_owned()).or_default().published += 1;
                 }

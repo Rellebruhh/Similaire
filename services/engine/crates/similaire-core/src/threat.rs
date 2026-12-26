@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
+use jiff::Timestamp;
 use url::{Host, Url, form_urlencoded};
 
 use crate::link::{Link, normalize_path};
@@ -236,9 +237,19 @@ impl Threats {
             })
     }
 
-    /// Remembers an address that was taken down. It covers itself and everything below it.
-    pub fn add_delisted(&mut self, address: &str) {
-        self.delisted.insert(address);
+    /// Remembers an address that was taken down on `since`. See `Takedowns` for what it covers.
+    pub fn add_delisted(&mut self, address: &str, since: Timestamp) {
+        self.delisted.insert(address, Some(since));
+    }
+
+    /// The line leaves, because an app with exactly this key is published.
+    pub fn remove_delisted(&mut self, address: &str) {
+        self.delisted.remove(address);
+    }
+
+    /// The latest day of the takedowns that cover this key.
+    pub fn delisted_since(&self, key: &str) -> Option<Timestamp> {
+        self.delisted.latest_since(key)
     }
 
     /// An address taken down earlier covers this key.

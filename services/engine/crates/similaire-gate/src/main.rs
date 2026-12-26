@@ -96,6 +96,7 @@ enum Failure {
     Bad(Bad),
     Stop {
         stop: Stop,
+        sources: Vec<String>,
         listings: BTreeMap<String, usize>,
     },
     /// A file could not be written. The reason is the machine's, not ours to print.
@@ -107,6 +108,12 @@ fn run() -> Result<String, Failure> {
     let inputs = read_inputs(&args.policy, &args.work, args.mode == Mode::Bootstrap)
         .map_err(Failure::Bad)?;
     let listings = report::listings_per_source(&inputs.candidates);
+    let sources: Vec<String> = inputs
+        .policy
+        .sources
+        .iter()
+        .map(|s| s.name.clone())
+        .collect();
     let run = Run {
         candidates: inputs.candidates,
         previous: inputs.previous,
@@ -117,8 +124,12 @@ fn run() -> Result<String, Failure> {
         big_change: args.mode != Mode::Normal,
     };
     let previous = run.previous.len();
-    let outcome = build(run, &inputs.policy, inputs.threats, args.now)
-        .map_err(|stop| Failure::Stop { stop, listings })?;
+    let outcome =
+        build(run, &inputs.policy, inputs.threats, args.now).map_err(|stop| Failure::Stop {
+            stop,
+            sources,
+            listings,
+        })?;
 
     let to_bad = |_: serde_json::Error| Failure::Write;
     let files = Outputs {
@@ -148,8 +159,12 @@ fn main() -> ExitCode {
             eprintln!("similaire-gate: {bad}");
             ExitCode::from(2)
         }
-        Err(Failure::Stop { stop, listings }) => {
-            print!("{}", report::stopped(&stop, &listings));
+        Err(Failure::Stop {
+            stop,
+            sources,
+            listings,
+        }) => {
+            print!("{}", report::stopped(&stop, &sources, &listings));
             ExitCode::from(3)
         }
         Err(Failure::Write) => {

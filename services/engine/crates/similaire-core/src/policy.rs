@@ -2,6 +2,10 @@
 
 use std::collections::{HashMap, HashSet};
 
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+
 use serde::Deserialize;
 
 use crate::gate::key_with_part;
@@ -43,6 +47,10 @@ pub enum PolicyError {
         line: usize,
         text: String,
     },
+    #[error(
+        "policy/allow.txt, line {line}: {text:?} has a second word that is not a date. Write the day you looked at it, like 2027-01-05"
+    )]
+    BadAllowDate { line: usize, text: String },
     #[error("policy/{file}, line {line}: {text:?} would never match. Write {key}")]
     NeverMatches {
         file: &'static str,
@@ -117,53 +125,94 @@ pub struct Policy {
     pub(crate) shared_hosts: HashSet<String>,
     /// The topics and labels of each category in lower case, in the order of `categories`.
     pub(crate) category_topics: Vec<HashSet<String>>,
-    allow: HashSet<String>,
+    /// The day a maintainer looked at the app, when the line has one.
+    allow: HashMap<String, Option<Date>>,
     deny: Takedowns,
     rank: HashMap<String, usize>,
 }
 
-/// A list of addresses that cover themselves and everything below them. `deny.txt` and the apps that were taken down
+/// A list of addresses that cover themselves and what is below them. `deny.txt` and the apps that were taken down
 /// earlier are the same kind of list.
 ///
 /// A line covers its own address and everything below it, in any capitals: the key itself, keys that go on with `/`, `?`
-/// or `#`, and, for a bare host that is not a shared platform, every subdomain.
+/// or `#`, and, for a bare host that is not a shared platform, every subdomain. The list of takedowns is stricter on a
+/// shared platform (`exact_on_shared`): one listed page there says nothing about the pages below it, so a line there
+/// covers its own address and its `#part`s and nothing else.
 #[derive(Debug, Clone, Default)]
 pub struct Takedowns {
-    /// In lower case.
-    lines: HashSet<String>,
+    /// In lower case, with the day the line was written when there is one.
+    lines: HashMap<String, Option<Timestamp>>,
     shared_hosts: HashSet<String>,
+    exact_on_shared: bool,
+}
+
+fn host_end(key: &str) -> usize {
+    key.find(['/', '?', '#']).unwrap_or(key.len())
 }
 
 impl Takedowns {
-    pub(crate) fn new(shared_hosts: HashSet<String>) -> Takedowns {
+    pub(crate) fn new(shared_hosts: HashSet<String>, exact_on_shared: bool) -> Takedowns {
         Takedowns {
-            lines: HashSet::new(),
+            lines: HashMap::new(),
             shared_hosts,
+            exact_on_shared,
         }
     }
 
-    pub(crate) fn insert(&mut self, line: &str) {
-        self.lines.insert(line.to_lowercase());
+    pub(crate) fn insert(&mut self, line: &str, since: Option<Timestamp>) {
+        self.lines.insert(line.to_lowercase(), since);
+    }
+
+    pub(crate) fn remove(&mut self, line: &str) {
+        self.lines.remove(&line.to_lowercase());
+    }
+
+    /// Calls `visit` with the day of every line that covers the key until it answers true.
+    fn visit_covering(&self, key: &str, mut visit: impl FnMut(Option<Timestamp>) -> bool) -> bool {
+        let key = key.to_lowercase();
+        let end = host_end(&key);
+        let host = key.get(..end).unwrap_or_default();
+        let strict = self.exact_on_shared && self.shared_hosts.contains(host);
+        if let Some(since) = self.lines.get(&key)
+            && visit(*since)
+        {
+            return true;
+        }
+        for (i, c) in key.char_indices() {
+            if !matches!(c, '/' | '?' | '#') || (strict && c != '#') {
+                continue;
+            }
+            if let Some(since) = key.get(..i).and_then(|p| self.lines.get(p))
+                && visit(*since)
+            {
+                return true;
+            }
+        }
+        let mut rest = host;
+        while let Some((_, parent)) = rest.split_once('.') {
+            if !self.shared_hosts.contains(parent)
+                && let Some(since) = self.lines.get(parent)
+                && visit(*since)
+            {
+                return true;
+            }
+            rest = parent;
+        }
+        false
     }
 
     pub fn covers(&self, key: &str) -> bool {
-        let key = key.to_lowercase();
-        let host_end = key.find(['/', '?', '#']).unwrap_or(key.len());
-        let at_boundary = key
-            .char_indices()
-            .filter(|(_, c)| matches!(c, '/' | '?' | '#'))
-            .filter_map(|(i, _)| key.get(..i));
-        if self.lines.contains(&key) || at_boundary.into_iter().any(|p| self.lines.contains(p)) {
-            return true;
-        }
-        let mut host = key.get(..host_end).unwrap_or_default();
-        while let Some((_, parent)) = host.split_once('.') {
-            if self.lines.contains(parent) && !self.shared_hosts.contains(parent) {
-                return true;
-            }
-            host = parent;
-        }
-        false
+        self.visit_covering(key, |_| true)
+    }
+
+    /// The latest day among the lines that cover the key.
+    pub fn latest_since(&self, key: &str) -> Option<Timestamp> {
+        let mut latest = None;
+        self.visit_covering(key, |since| {
+            latest = latest.max(since);
+            false
+        });
+        latest
     }
 }
 
@@ -189,19 +238,33 @@ fn key_of_line(line: &str, blocked: &[String]) -> Option<String> {
 
 /// The lines of `allow.txt` or `deny.txt`. Each must be the key the catalog would write, so a line that could never
 /// match is an error naming the right key instead of a takedown that silently does nothing. Capitals don't matter in
-/// `deny.txt`, because it is compared in lower case.
+/// `deny.txt`, because it is compared in lower case. A line of `allow.txt` may end in the day a maintainer looked at
+/// the app.
 fn key_lines(
     file: &'static str,
     text: &str,
     blocked: &[String],
-    ignore_case: bool,
-) -> Result<Vec<String>, PolicyError> {
+    is_allow: bool,
+) -> Result<Vec<(String, Option<Date>)>, PolicyError> {
     let mut keys = Vec::new();
     for (i, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
+        let (line, day) = match line.split_once(char::is_whitespace) {
+            Some((key, rest)) if is_allow => {
+                let day = rest
+                    .trim()
+                    .parse::<Date>()
+                    .map_err(|_| PolicyError::BadAllowDate {
+                        line: i + 1,
+                        text: raw.trim().to_owned(),
+                    })?;
+                (key, Some(day))
+            }
+            _ => (line, None),
+        };
         let Some(key) = key_of_line(line, blocked) else {
             return Err(PolicyError::BadKeyLine {
                 file,
@@ -209,10 +272,10 @@ fn key_lines(
                 text: line.to_owned(),
             });
         };
-        let same = if ignore_case {
-            key.to_lowercase() == line.to_lowercase()
-        } else {
+        let same = if is_allow {
             key == line
+        } else {
+            key.to_lowercase() == line.to_lowercase()
         };
         if !same {
             return Err(PolicyError::NeverMatches {
@@ -222,7 +285,7 @@ fn key_lines(
                 key,
             });
         }
-        keys.push(line.to_owned());
+        keys.push((line.to_owned(), day));
     }
     Ok(keys)
 }
@@ -270,15 +333,16 @@ impl Policy {
         let blocked_links: Vec<String> = list_lines(files.blocked_links)
             .map(|l| l.to_lowercase())
             .collect();
-        let allow: HashSet<String> = key_lines("allow.txt", files.allow, &blocked_links, false)?
-            .into_iter()
-            .collect();
+        let allow: HashMap<String, Option<Date>> =
+            key_lines("allow.txt", files.allow, &blocked_links, true)?
+                .into_iter()
+                .collect();
         let shared_hosts: HashSet<String> = list_lines(files.shared_hosts)
             .filter_map(|h| crate::threat::host_name(&h))
             .collect();
-        let mut deny = Takedowns::new(shared_hosts.clone());
-        for line in key_lines("deny.txt", files.deny, &blocked_links, true)? {
-            deny.insert(&line);
+        let mut deny = Takedowns::new(shared_hosts.clone(), false);
+        for (line, _) in key_lines("deny.txt", files.deny, &blocked_links, false)? {
+            deny.insert(&line, None);
         }
 
         // `matchable` turns a dash into a space, so a phrase like `free v-bucks` only matches if both sides went
@@ -342,7 +406,17 @@ impl Policy {
 
     /// A maintainer cleared exactly this key in `allow.txt`.
     pub fn allows(&self, key: &str) -> bool {
-        self.allow.contains(key)
+        self.allow.contains_key(key)
+    }
+
+    /// The line for this key has a day, and the takedown was written on that day or before. A line without a day
+    /// never clears a takedown: it was written before anyone knew of it.
+    pub fn clears_takedown(&self, key: &str, since: Timestamp) -> bool {
+        self.allow
+            .get(key)
+            .copied()
+            .flatten()
+            .is_some_and(|day| TimeZone::UTC.to_datetime(since).date() <= day)
     }
 
     /// A line of `deny.txt` covers its own address and everything below it. See `Takedowns`.
@@ -350,9 +424,9 @@ impl Policy {
         self.deny.covers(key)
     }
 
-    /// An empty list of takedowns that treats the shared platforms of this policy the way `deny.txt` does.
+    /// An empty list of earlier takedowns, which cover less than `deny.txt` does on a shared platform.
     pub fn takedowns(&self) -> Takedowns {
-        Takedowns::new(self.shared_hosts.clone())
+        Takedowns::new(self.shared_hosts.clone(), true)
     }
 
     /// The host is a shared platform, so one bad page there says nothing about the rest.

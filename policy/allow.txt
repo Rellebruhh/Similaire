@@ -1,3 +1,8 @@
 # Keys a maintainer has looked at and cleared, one per line, for example: github.com/owner/repo
-# Clears these holds: too_new, owner_too_new, lure_text, hidden_text, lookalike_host, delisted.
+# Clears these holds: too_new, owner_too_new, lure_text, hidden_text, lookalike_host.
 # Never clears an active threat listing, a bad link or an entry in deny.txt.
+#
+# A line may end in a date, the day you looked at the app: github.com/owner/repo 2027-01-05
+# Only a line with a date clears `delisted`, the hold that remembers an app taken down earlier, and only takedowns
+# from that day or before. An app that was cleared once and is taken down again later stays down until someone looks
+# again and writes a newer date. A line without a date never clears a takedown, so a takedown never needs a line removed.
