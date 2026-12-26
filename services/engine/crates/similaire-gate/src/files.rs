@@ -139,6 +139,7 @@ fn read_policy(dir: &Path) -> Result<Policy, Bad> {
         get("allow.txt")?,
         get("deny.txt")?,
     );
+    let open_licenses = get("open_licenses.txt")?;
     Policy::parse(&PolicyFiles {
         limits: &limits,
         sources: &sources,
@@ -148,6 +149,7 @@ fn read_policy(dir: &Path) -> Result<Policy, Bad> {
         shared_hosts: &shared_hosts,
         allow: &allow,
         deny: &deny,
+        open_licenses: &open_licenses,
     })
     .map_err(|e| Bad::Policy(e.to_string()))
 }

@@ -287,6 +287,7 @@ mod tests {
             shared_hosts: shared,
             allow: "",
             deny: "",
+            open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
         })
         .unwrap()
     }

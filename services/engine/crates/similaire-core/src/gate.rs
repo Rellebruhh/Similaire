@@ -596,6 +596,7 @@ fn build_entry(
         l.c.license
             .as_deref()
             .filter(|x| fits_license(x))
+            .and_then(|x| policy.open_license(x))
             .map(str::to_owned)
     };
     let license = license_of(lead).or_else(|| record.and_then(|r| license_of(r)));
@@ -753,6 +754,7 @@ mod tests {
             shared_hosts: "",
             allow: "",
             deny: "",
+            open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
         })
         .unwrap()
     }

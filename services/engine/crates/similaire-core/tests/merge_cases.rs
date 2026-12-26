@@ -41,6 +41,7 @@ fn policy_from(sources: &str, allow: &str, deny: &str) -> Policy {
         shared_hosts: SHARED,
         allow,
         deny,
+        open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
     })
     .unwrap()
 }
@@ -1692,6 +1693,7 @@ fn an_allow_line_with_a_second_word_that_is_no_date_is_a_policy_error() {
             shared_hosts: SHARED,
             allow: &format!("# c\n{line}\n"),
             deny: "",
+            open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
         })
         .unwrap_err()
         .to_string();
@@ -1714,6 +1716,7 @@ fn policy_from_result(allow: &str, deny: &str) -> Result<Policy, similaire_core:
         shared_hosts: SHARED,
         allow,
         deny,
+        open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
     })
 }
 
@@ -1838,6 +1841,7 @@ fn a_stored_repo_that_a_block_line_refuses_needs_no_record() {
         shared_hosts: SHARED,
         allow: "",
         deny: "",
+        open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
     })
     .unwrap();
     let (mut previous, today) = fillers("homebrew", 20, 20);
@@ -2516,6 +2520,7 @@ fn a_value_for_own_pages_must_be_lower_case_with_a_final_slash() {
             shared_hosts: SHARED,
             allow: "",
             deny: "",
+            open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
         })
     };
     assert!(with("example.org/items/").is_ok());

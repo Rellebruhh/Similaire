@@ -59,6 +59,7 @@ fn fixture() -> Fixture {
         shared_hosts: SHARED,
         allow: &raw.allow.join("\n"),
         deny: &raw.deny.join("\n"),
+        open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
     })
     .unwrap();
     let threats = Threats::new(
@@ -179,6 +180,7 @@ fn env_limits(
         shared_hosts: SHARED,
         allow,
         deny,
+        open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
     })
     .unwrap();
     let threats = Threats::new(domains, urls, gone_keys, gone_hosts, &policy);
@@ -273,6 +275,7 @@ fn misspelled_policy_fields_are_errors() {
             shared_hosts: SHARED,
             allow: "",
             deny: "",
+            open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
         })
     };
     assert!(files(LIMITS).is_ok());
@@ -1460,6 +1463,7 @@ fn policy_with(allow: &str, deny: &str) -> Result<Policy, similaire_core::Policy
         shared_hosts: SHARED,
         allow,
         deny,
+        open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
     })
 }
 
@@ -2029,6 +2033,7 @@ fn a_duplicate_category_slug_is_a_policy_error() {
         shared_hosts: SHARED,
         allow: "",
         deny: "",
+        open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
     });
     assert!(result.is_err());
 }
@@ -2673,4 +2678,50 @@ fn the_lead_without_a_speaker_says_the_stored_name_and_tagline_first() {
         ..known
     };
     assert_eq!(lead(&all, &other).as_deref(), Some("A small app"));
+}
+
+#[test]
+fn only_an_open_licence_makes_an_app_open_source() {
+    let e = env();
+    let with = |license: &str| {
+        let mut c = homepage();
+        c.license = Some(license.into());
+        entry_json(&e, &[c])
+    };
+    for closed in [
+        "Freeware",
+        "Proprietary",
+        "Shareware",
+        "Unknown",
+        "LicenseRef-proprietary",
+        "Commercial",
+    ] {
+        let entry = with(closed);
+        assert_eq!(entry["license"], Value::Null, "{closed}");
+        assert_eq!(entry["open_source"], Value::Null, "{closed}");
+    }
+    // The spelling of the file is the one that is written, whatever the capitals.
+    for (given, written) in [
+        ("MIT", "MIT"),
+        ("mit", "MIT"),
+        ("apache-2.0", "Apache-2.0"),
+        ("GPL-3.0-ONLY", "GPL-3.0-only"),
+        ("AGPL-3.0-or-later", "AGPL-3.0-or-later"),
+    ] {
+        let entry = with(given);
+        assert_eq!(entry["license"], written, "{given}");
+        assert_eq!(entry["open_source"], true, "{given}");
+    }
+}
+
+#[test]
+fn a_stored_licence_that_is_no_longer_open_is_dropped() {
+    // A stored entry speaks again through its stand-in, so the same check drops what the file no longer lists.
+    let e = env();
+    let mut c = listing("flathub", "https://good.example/");
+    c.license = Some("LicenseRef-proprietary".into());
+    let mut record = repo("good/app");
+    record.license = Some("Freeware".into());
+    assert_eq!(entry_json(&e, &[c])["license"], Value::Null);
+    assert_eq!(entry_json(&e, &[record])["license"], Value::Null);
 }

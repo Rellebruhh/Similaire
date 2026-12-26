@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::Value;
 use similaire_core::{Entry, Pricing, Signals, SourceRef, entry_id};
 
-const POLICY_FILES: [(&str, &str); 8] = [
+const POLICY_FILES: [(&str, &str); 9] = [
     (
         "limits.json",
         include_str!("../../../../../policy/limits.json"),
@@ -38,6 +38,10 @@ const POLICY_FILES: [(&str, &str); 8] = [
     ),
     ("allow.txt", ""),
     ("deny.txt", ""),
+    (
+        "open_licenses.txt",
+        include_str!("../../../../../policy/open_licenses.txt"),
+    ),
 ];
 
 const WORK_FILES: [&str; 9] = [

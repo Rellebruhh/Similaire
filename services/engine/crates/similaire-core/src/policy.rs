@@ -22,6 +22,8 @@ pub struct PolicyFiles<'a> {
     pub shared_hosts: &'a str,
     pub allow: &'a str,
     pub deny: &'a str,
+    /// SPDX identifiers that make an app open source, one per line.
+    pub open_licenses: &'a str,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -136,6 +138,8 @@ pub struct Policy {
     /// The day a maintainer looked at the app, when the line has one.
     allow: HashMap<String, Option<Date>>,
     deny: Takedowns,
+    /// The spelling of each open licence, by its lower-case form.
+    open_licenses: HashMap<String, String>,
     rank: HashMap<String, usize>,
 }
 
@@ -404,6 +408,9 @@ impl Policy {
             category_topics,
             allow,
             deny,
+            open_licenses: list_lines(files.open_licenses)
+                .map(|id| (id.to_lowercase(), id))
+                .collect(),
             rank,
         })
     }
@@ -457,6 +464,14 @@ impl Policy {
             .is_some_and(|s| s.complete)
     }
 
+    /// The licence as `open_licenses.txt` spells it, when the text matches one of them without regard to capitals. Any
+    /// other text, such as `Freeware`, makes no app open source.
+    pub fn open_license(&self, text: &str) -> Option<&str> {
+        self.open_licenses
+            .get(&text.to_lowercase())
+            .map(String::as_str)
+    }
+
     /// The source is a platform and the key is one of its own pages (`own_pages` in `sources.json`).
     pub fn speaks_for(&self, source: &str, key: &str) -> bool {
         self.source_rank(source)
@@ -496,6 +511,7 @@ mod tests {
             shared_hosts: "",
             allow: "",
             deny: "",
+            open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
         }
     }
 
@@ -517,6 +533,8 @@ mod tests {
         assert!(policy.is_reviewed("flathub"));
         assert!(!policy.is_reviewed("github"));
         assert!(!policy.is_reviewed("nobody"));
+        assert_eq!(policy.open_license("mit"), Some("MIT"));
+        assert_eq!(policy.open_license("Freeware"), None);
     }
 
     #[test]
