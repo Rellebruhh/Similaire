@@ -480,3 +480,151 @@ func TestAHugeStateStaysFast(t *testing.T) {
 	}
 	_ = http.StatusOK
 }
+
+// Ruling 19: a page that was read before and had no app then (no structured data, no usable link) has nothing to compare
+// with when it has one now, so it counts as a link that changed: no date. Otherwise a stranger could post a page without a
+// link, add a new domain later, and have the app skip the wait.
+
+// lsLinkless is a page of the site whose app has no link of its own: the url is the launch page itself and the only other
+// link is a social site.
+func lsLinkless(path, date string) string {
+	return `<script type="application/ld+json">{"@type":"SoftwareApplication","name":"A","url":"` + lsURL(path) + `","sameAs":["https://x.com/someone"],"datePublished":"` + date + `"}</script>`
+}
+
+func TestAPageThatGetsItsFirstLinkStartsOver(t *testing.T) {
+	s := newLS(t, lsOpenRobots)
+	l := lsLimits(t)
+	s.sitemap("/p/x")
+	s.page("/p/x", "X", "https://x.example/")
+	state := s.lsDay(day1, l, nil).pages
+
+	// Day 2: a stranger posts /p/a without a link of its own. It is read the same day and has no app.
+	s.sitemap("/p/x", "/p/a")
+	s.setBody("/p/a", lsLinkless("/p/a", "2026-12-25T00:00:00Z"))
+	two := s.lsDay(day2, l, state)
+	if e := two.page("/p/a"); e == nil || e.Candidate != nil || e.ReadAt.IsZero() {
+		t.Fatalf("day 2: a is %+v", e)
+	}
+	state = two.pages
+
+	// Day 50: the link is changed to a domain that was registered that morning. Nothing is read: a was read 48 days ago.
+	s.page("/p/a", "A", "https://brand-new.example/", `"datePublished":"2026-12-25T00:00:00Z"`)
+	day50 := testNow.Add(49 * 24 * time.Hour)
+	fifty := s.lsDay(day50, l, state)
+	if fifty.err != nil || fifty.page("/p/a").Candidate != nil {
+		t.Fatalf("day 50: %v %+v", fifty.err, fifty.page("/p/a"))
+	}
+	state = fifty.pages
+
+	// Day 93: it is read again (more than 90 days after day 2). The link is new to us, so it has no date, whatever the
+	// page claims, and the app waits like any other.
+	s.page("/p/b", "B", "https://b.example/", `"datePublished":"2027-03-26T12:00:00Z"`)
+	s.sitemap("/p/x", "/p/a", "/p/b")
+	day93 := testNow.Add(92 * 24 * time.Hour)
+	last := s.lsDay(day93, l, state)
+	if last.err != nil {
+		t.Fatal(last.err)
+	}
+	p := last.page("/p/a")
+	if p == nil || p.Candidate == nil || lsDeref(p.Candidate.URL) != "https://brand-new.example/" {
+		t.Fatalf("day 93: a is %+v", p)
+	}
+	if p.Candidate.CreatedAt != nil {
+		t.Errorf("day 93: the new link has the date %s: it skipped the wait", dateOf(p))
+	}
+	// A page that is read for the first time keeps its own date within ruling 17: it was waiting, it is not new here.
+	if d := dateOf(last.page("/p/b")); d != "2027-03-26T12:00:00Z" {
+		t.Errorf("day 93: an honest new page lost its date: %s", d)
+	}
+}
+
+func TestAPageWhoseDataWasMissingOnceStartsOver(t *testing.T) {
+	// One reading that shows no structured data (an error page, a new design for a day), and then the page is back with
+	// the same link: we can not tell it from a page that was pointed at something else, so it has no date.
+	s := newLS(t, lsOpenRobots)
+	l := lsLimits(t)
+	s.sitemap("/p/a")
+	s.page("/p/a", "A", "https://a.example/", `"datePublished":"2020-01-01"`)
+	state := []Page{lsKnown("/p/a", 100, "https://a.example/")}
+	state[0].Candidate.CreatedAt = at("2020-01-01T00:00:00Z")
+	state = append(state, Page{URL: lsURL("/sitemap.xml"), ReadAt: day1.Add(-24 * time.Hour)})
+
+	s.setBody("/p/a", "<html><body>Something went wrong</body></html>")
+	one := s.lsDay(day1, l, state)
+	if p := one.page("/p/a"); p == nil || p.Candidate != nil || !p.ReadAt.Equal(day1) {
+		t.Fatalf("the reading without data: %+v", p)
+	}
+	s.page("/p/a", "A", "https://a.example/", `"datePublished":"2020-01-01"`)
+	again := s.lsDay(testNow.Add(91*24*time.Hour), l, one.pages)
+	if again.err != nil {
+		t.Fatal(again.err)
+	}
+	p := again.page("/p/a")
+	if p == nil || p.Candidate == nil || p.Candidate.CreatedAt != nil {
+		t.Errorf("the page with its old link has %s after a reading without data", dateOf(p))
+	}
+}
+
+func TestALinkThatWasRemovedAndComesBackStartsOver(t *testing.T) {
+	for name, back := range map[string]string{
+		"replaced by another link": "https://other.example/",
+		"replaced by the same":     "https://a.example/",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newLS(t, lsOpenRobots)
+			l := lsLimits(t)
+			s.sitemap("/p/a")
+			s.setBody("/p/a", lsLinkless("/p/a", "2020-01-01")) // the maker took the link away
+			old := lsKnown("/p/a", 100, "https://a.example/")
+			old.Candidate.CreatedAt = at("2020-01-01T00:00:00Z")
+			line := Page{URL: lsURL("/sitemap.xml"), ReadAt: day1.Add(-24 * time.Hour)}
+			one := s.lsDay(day1, l, []Page{old, line})
+			if p := one.page("/p/a"); p == nil || p.Candidate != nil {
+				t.Fatalf("without a link: %+v", p)
+			}
+			s.page("/p/a", "A", back, `"datePublished":"2020-01-01"`)
+			two := s.lsDay(testNow.Add(91*24*time.Hour), l, one.pages)
+			p := two.page("/p/a")
+			if p == nil || p.Candidate == nil || lsDeref(p.Candidate.URL) != back {
+				t.Fatalf("with the link back: %+v", p)
+			}
+			if p.Candidate.CreatedAt != nil {
+				t.Errorf("date %s", dateOf(p))
+			}
+		})
+	}
+}
+
+func TestOnlyAPageThatWasReadBeforeStartsOver(t *testing.T) {
+	l := lsLimits(t)
+	// Waiting pages that are read for the first time keep their own date (ruling 17), also when they were in the state
+	// for weeks, and a page that comes back from gone is raised to the reading before it came back (ruling 18) but is
+	// not left without a date.
+	s := newLS(t, lsOpenRobots)
+	s.sitemap("/p/a")
+	s.page("/p/a", "A", "https://a.example/", `"datePublished":"2026-12-20T00:00:00Z"`)
+	nb := day1.Add(-15 * 24 * time.Hour)
+	wait := Page{URL: lsURL("/p/a"), NotBefore: &nb}
+	line := Page{URL: lsURL("/sitemap.xml"), ReadAt: day1.Add(-24 * time.Hour)}
+	r := s.lsDay(day1, l, []Page{wait, line})
+	if d := dateOf(r.page("/p/a")); d != "2026-12-20T00:00:00Z" {
+		t.Errorf("a waiting page lost its date: %s", d)
+	}
+	// Gone, then back: the date is the reading before.
+	s2 := newLS(t, lsOpenRobots)
+	s2.sitemap("/p/a")
+	s2.page("/p/a", "A", "https://a.example/", `"datePublished":"2020-01-01"`)
+	r = s2.lsDay(day1, l, []Page{lsGone("/p/a", 40, 30), line})
+	if d := dateOf(r.page("/p/a")); d != day1.Add(-24*time.Hour).UTC().Format(time.RFC3339) {
+		t.Errorf("a page that came back: %s", d)
+	}
+	// A page that was read with an app and has the same link keeps its date, as before.
+	s3 := newLS(t, lsOpenRobots)
+	s3.sitemap("/p/a")
+	s3.page("/p/a", "A", "https://a.example/", `"datePublished":"2020-01-01"`)
+	k := lsKnown("/p/a", 100, "https://a.example/")
+	r = s3.lsDay(day1, l, []Page{k, line})
+	if d := dateOf(r.page("/p/a")); d != "2020-01-01T00:00:00Z" {
+		t.Errorf("a page with the same link lost its date: %s", d)
+	}
+}

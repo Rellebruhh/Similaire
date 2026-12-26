@@ -642,14 +642,14 @@ func TestChangedLinkLosesItsDate(t *testing.T) {
 			t.Errorf("candidate %+v", c)
 		}
 	})
-	t.Run("a page that had no app before has nothing to compare", func(t *testing.T) {
+	t.Run("a page that was read before and had no app has nothing to compare, so it starts over", func(t *testing.T) {
 		s := newLS(t, lsOpenRobots)
 		s.sitemap("/p/a@2025-01-01")
-		s.page("/p/a", "A", "https://new.example/")
+		s.page("/p/a", "A", "https://new.example/", `"datePublished":"2024-05-05"`)
 		old := lsKnown("/p/a", 100, "")
 		old.Candidate = nil
 		got := s.run(old)
-		if c := got.page("/p/a").Candidate; c == nil || c.CreatedAt == nil {
+		if c := got.page("/p/a").Candidate; c == nil || c.CreatedAt != nil {
 			t.Errorf("candidate %+v", c)
 		}
 	})
@@ -1300,7 +1300,7 @@ func TestDeletedPageThatShowsTheHomePage(t *testing.T) {
 	s.set("/p/query", lsFile{to: "/p/query?ref=home"})
 	s.setBody("/p/query?ref=home", lsAppPage("Query", "https://q.example/"))
 	s.set("/p/moved", lsFile{to: "/p/new-home"})
-	s.page("/p/new-home", "Moved", "https://moved.example/")
+	s.page("/p/new-home", "Moved", "https://moved.example/", `"datePublished":"2020-01-01"`)
 	s.set("/p/toprivate", lsFile{to: "/p/secret-room"})
 	s.page("/p/secret-room", "Secret", "https://secret.example/")
 	s.set("/p/nonmatching", lsFile{to: "/p/two/levels"})
@@ -1323,7 +1323,7 @@ func TestDeletedPageThatShowsTheHomePage(t *testing.T) {
 		}
 	}
 	// Another product page: it counts as that address, and the old address is gone.
-	if p := got.page("/p/new-home"); p == nil || p.Candidate == nil || p.Candidate.SourceURL != lsURL("/p/new-home") || p.Candidate.Name != "Moved" {
+	if p := got.page("/p/new-home"); p == nil || p.Candidate == nil || p.Candidate.SourceURL != lsURL("/p/new-home") || p.Candidate.Name != "Moved" || dateOf(p) != "2020-01-01T00:00:00Z" { // an address we have never read keeps its date within ruling 17
 		t.Errorf("new-home: %+v", p)
 	}
 	if p := got.page("/p/moved"); p == nil || p.GoneSince == nil || p.Candidate != nil {

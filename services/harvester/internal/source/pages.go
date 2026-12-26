@@ -611,8 +611,9 @@ func (r *pageRun) take(e sitemapEntry, reply *safehttp.Reply) {
 		c.CreatedAt = copyTime(nb)
 		r.stats.Raised++
 	}
-	if old != nil && old.Candidate != nil && linksDiffer(*old.Candidate, c) {
-		// The link changed since the last reading: an old, trusted page could have been pointed at something new.
+	if r.linkIsNew(old, c) {
+		// The link changed since the last reading, or there was none to compare with: an old, trusted page could have been
+		// pointed at something new.
 		c.CreatedAt = nil
 	}
 	if c.CreatedAt != nil {
@@ -641,6 +642,18 @@ func (r *pageRun) notBefore(old *Page) *time.Time {
 		}
 	}
 	return copyTime(nb)
+}
+
+// linkIsNew says whether the app's link may be one that we have not seen before on this page. That is so when it differs
+// from the link of the last reading, and when the page was read before and had no app then (no structured data that
+// day, or no usable link): there is nothing to compare with, and a link that was removed and put back can not be told
+// from one that was replaced. A page that was gone (ruling 18) and an address that waits and was never read (ruling 17)
+// have their own rule, not_before.
+func (r *pageRun) linkIsNew(old *Page, c Candidate) bool {
+	if old == nil || old.ReadAt.IsZero() || old.GoneSince != nil {
+		return false
+	}
+	return old.Candidate == nil || linksDiffer(*old.Candidate, c)
 }
 
 // linksDiffer says whether two readings of a page name different links, in url or in repo_url.
