@@ -178,7 +178,7 @@ fn project_shape(host: &str, segments: &[&str]) -> Option<Project> {
         });
     }
     match host {
-        "codeberg.org" | "bitbucket.org" => Some(shape(segments.len().min(2), 2)),
+        "codeberg.org" | "bitbucket.org" | "gitee.com" => Some(shape(segments.len().min(2), 2)),
         "huggingface.co" if first.as_deref() == Some("spaces") => Some(Project {
             strip_git: false,
             ..shape(segments.len().min(3), 3)
@@ -660,6 +660,21 @@ mod tests {
                 "bitbucket.org/evil/kit",
             ),
             (
+                "https://gitee.com/evil/kit/tree/master/src",
+                "gitee.com/evil/kit",
+            ),
+            (
+                "https://gitee.com/Evil/Kit/wikis/Home",
+                "gitee.com/evil/kit",
+            ),
+            (
+                "https://gitee.com/evil/kit/releases/tag/v1",
+                "gitee.com/evil/kit",
+            ),
+            ("https://gitee.com/Evil/Kit.git", "gitee.com/evil/kit"),
+            ("https://www.gitee.com/evil/kit/", "gitee.com/evil/kit"),
+            ("https://gitee.com/Evil", "gitee.com/evil"),
+            (
                 "https://huggingface.co/spaces/Evil/Drainer/tree/main",
                 "huggingface.co/spaces/evil/drainer",
             ),
@@ -704,6 +719,7 @@ mod tests {
             ok("https://bitbucket.org/Evil.git/").key,
             "bitbucket.org/evil.git"
         );
+        assert_eq!(ok("https://gitee.com/Evil.git/").key, "gitee.com/evil.git");
         assert_eq!(
             ok("https://huggingface.co/Spaces/Evil/Drainer/tree/main").key,
             "huggingface.co/spaces/evil/drainer"
@@ -744,6 +760,18 @@ mod tests {
             (
                 "https://www.bitbucket.org/Evil/Kit/src/main/x",
                 "https://www.bitbucket.org/Evil/Kit",
+            ),
+            (
+                "https://gitee.com/Evil/Kit/tree/Master/src?x=1#y",
+                "https://gitee.com/Evil/Kit",
+            ),
+            (
+                "https://gitee.com/Evil/Kit.git",
+                "https://gitee.com/Evil/Kit",
+            ),
+            (
+                "https://gitee.com/Evil/Kit/wikis/Home",
+                "https://gitee.com/Evil/Kit",
             ),
             (
                 "https://huggingface.co/spaces/Evil/Drainer/discussions/3",

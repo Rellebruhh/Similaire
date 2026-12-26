@@ -7,6 +7,7 @@ bitbucket.org
 codeberg.org
 framagit.org
 gist.github.com
+gitee.com
 github.com
 gitlab.com
 gitlab.freedesktop.org
@@ -28,6 +29,7 @@ azurewebsites.net
 base44.app
 blogspot.com
 bolt.host
+bore.pub
 bubbleapps.io
 canva.com
 canva.site
@@ -43,6 +45,7 @@ fly.dev
 framer.ai
 framer.app
 framer.website
+genspark.ai
 gitbook.io
 github.io
 gitlab.io
@@ -62,7 +65,9 @@ netlify.app
 ngrok-free.app
 notion.site
 notion.so
+ntfy.sh
 onrender.com
+pages.cs.wisc.edu
 pages.dev
 railway.app
 readthedocs.io
@@ -86,6 +91,7 @@ v0.app
 vercel.app
 web.app
 webflow.io
+webhook.site
 weebly.com
 wixsite.com
 wixstudio.com
@@ -100,14 +106,24 @@ cdn.discordapp.com
 cloudfront.net
 digitaloceanspaces.com
 discord.com
+docsend.com
 drive.google.com
 dropbox.com
+gofile.io
 googleusercontent.com
+limewire.com
 mediafire.com
 mega.nz
 onedrive.live.com
+pixeldrain.com
 r2.dev
+sendspace.com
 storage.googleapis.com
+web.archive.org
+
+# Clean files of their own that malware likes to download. One bad copy of such a file names the whole host.
+busybox.net
+live.sysinternals.com
 
 # Stores and media
 addons.mozilla.org
