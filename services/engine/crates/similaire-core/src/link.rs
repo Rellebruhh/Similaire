@@ -122,6 +122,100 @@ fn github_key(path: &str) -> String {
     key
 }
 
+const GITLAB_HOSTS: [&str; 5] = [
+    "gitlab.com",
+    "gitlab.gnome.org",
+    "gitlab.freedesktop.org",
+    "invent.kde.org",
+    "framagit.org",
+];
+
+/// Without a `.git` at the end, in any capitals.
+fn without_dot_git(segment: &str) -> &str {
+    if !segment.to_lowercase().ends_with(".git") {
+        return segment;
+    }
+    segment
+        .len()
+        .checked_sub(4)
+        .and_then(|end| segment.get(..end))
+        .unwrap_or(segment)
+}
+
+/// How much of the path belongs to the project on a code host where one project has many pages.
+struct Project {
+    /// How many segments are the project.
+    take: usize,
+    /// `sourceforge.net/p/NAME` is `projects/NAME`.
+    rename_first: bool,
+    /// The last segment is the project's own name, so `.git` goes.
+    strip_git: bool,
+    /// The link names a project, not only its owner.
+    full: bool,
+}
+
+/// Where the project ends, so that no page of a project escapes a listed file in the same project. `None` for every
+/// other host: they keep the whole path.
+fn project_shape(host: &str, segments: &[&str]) -> Option<Project> {
+    let first = segments.first().map(|s| s.to_lowercase());
+    let shape = |take: usize, size: usize| Project {
+        take,
+        rename_first: false,
+        strip_git: take == size,
+        full: take == size,
+    };
+    if GITLAB_HOSTS.contains(&host) {
+        // Groups nest, so the project ends where gitlab's own pages begin.
+        let end = segments
+            .iter()
+            .position(|s| *s == "-")
+            .unwrap_or(segments.len());
+        return Some(Project {
+            take: end,
+            rename_first: false,
+            strip_git: end >= 2,
+            full: end >= 2,
+        });
+    }
+    match host {
+        "codeberg.org" | "bitbucket.org" => Some(shape(segments.len().min(2), 2)),
+        "huggingface.co" if first.as_deref() == Some("spaces") => Some(Project {
+            strip_git: false,
+            ..shape(segments.len().min(3), 3)
+        }),
+        "sourceforge.net" if matches!(first.as_deref(), Some("projects" | "p")) => {
+            let take = segments.len().min(2);
+            Some(Project {
+                rename_first: take == 2,
+                strip_git: false,
+                ..shape(take, 2)
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The segments of the project joined into a path, in lower case for a key and as written for a link.
+fn render_project(segments: &[&str], project: &Project, lower: bool) -> String {
+    let mut path = String::new();
+    for (i, segment) in segments.iter().take(project.take).enumerate() {
+        path.push('/');
+        let segment = if i == 0 && project.rename_first {
+            "projects"
+        } else if i + 1 == project.take && project.strip_git {
+            without_dot_git(segment)
+        } else {
+            segment
+        };
+        path.push_str(&if lower {
+            segment.to_lowercase()
+        } else {
+            segment.to_owned()
+        });
+    }
+    path
+}
+
 /// Checks a link from a stranger and gives its canonical form, or refuses it.
 ///
 /// `blocked` holds `host/path-prefix` entries, for example `bit.ly/`. The `key` and `href` of an accepted link
@@ -178,14 +272,30 @@ pub fn parse_link(raw: &str, blocked: &[String]) -> Result<Link, BadLink> {
     let suffix = query.map(|q| format!("?{q}")).unwrap_or_default();
 
     let trimmed = normal.trim_end_matches('/');
+    let normal_segments: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+    let shape = project_shape(host, &normal_segments);
     let key = if host == "github.com" {
         github_key(trimmed)
+    } else if let Some(project) = shape.as_ref() {
+        format!(
+            "{host}{}{suffix}",
+            render_project(&normal_segments, project, true)
+        )
     } else if trimmed.is_empty() && !suffix.is_empty() {
         format!("{host}/{suffix}")
     } else {
         format!("{host}{trimmed}{suffix}")
     };
-    let href = format!("https://{full_host}{path}{suffix}");
+    // Anyone can write a page inside someone else's project, so the link stops at the project, in the capitals it was
+    // written in.
+    let href_path = match &shape {
+        Some(project) if project.full => {
+            let written: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+            render_project(&written, project, false)
+        }
+        _ => path.to_owned(),
+    };
+    let href = format!("https://{full_host}{href_path}{suffix}");
 
     let key_tail_ok = key
         .split_once('/')
@@ -481,6 +591,175 @@ mod tests {
             ),
         ] {
             assert_eq!(ok(raw).key, key, "{raw}");
+        }
+    }
+
+    #[test]
+    fn one_project_has_one_key_on_other_code_hosts() {
+        for (raw, key) in [
+            (
+                "https://gitlab.com/evil/kit/-/tree/main",
+                "gitlab.com/evil/kit",
+            ),
+            ("https://gitlab.com/Evil/Kit/-/", "gitlab.com/evil/kit"),
+            ("https://gitlab.com/evil/kit/-", "gitlab.com/evil/kit"),
+            ("https://gitlab.com/evil/kit.git", "gitlab.com/evil/kit"),
+            ("https://gitlab.com/evil/kit.GIT/", "gitlab.com/evil/kit"),
+            // Groups nest, so only what is behind the dash is cut.
+            (
+                "https://gitlab.com/a/b/c/kit/-/blob/x",
+                "gitlab.com/a/b/c/kit",
+            ),
+            ("https://gitlab.com/a/b/c/kit", "gitlab.com/a/b/c/kit"),
+            ("https://gitlab.com/evil", "gitlab.com/evil"),
+            ("https://gitlab.com/Evil", "gitlab.com/evil"),
+            (
+                "https://gitlab.gnome.org/GNOME/gimp/-/issues",
+                "gitlab.gnome.org/gnome/gimp",
+            ),
+            (
+                "https://gitlab.freedesktop.org/a/b/-/x",
+                "gitlab.freedesktop.org/a/b",
+            ),
+            ("https://invent.kde.org/a/b/-/x", "invent.kde.org/a/b"),
+            ("https://framagit.org/a/b/-/x", "framagit.org/a/b"),
+            (
+                "https://codeberg.org/evil/kit/src/branch/main",
+                "codeberg.org/evil/kit",
+            ),
+            ("https://codeberg.org/Evil/Kit.git", "codeberg.org/evil/kit"),
+            ("https://codeberg.org/Evil", "codeberg.org/evil"),
+            (
+                "https://bitbucket.org/evil/kit/src/main/x",
+                "bitbucket.org/evil/kit",
+            ),
+            (
+                "https://www.bitbucket.org/Evil/Kit/",
+                "bitbucket.org/evil/kit",
+            ),
+            (
+                "https://huggingface.co/spaces/Evil/Drainer/tree/main",
+                "huggingface.co/spaces/evil/drainer",
+            ),
+            (
+                "https://huggingface.co/spaces/Evil",
+                "huggingface.co/spaces/evil",
+            ),
+            (
+                "https://huggingface.co/Evil/Model/tree/main",
+                "huggingface.co/Evil/Model/tree/main",
+            ),
+            (
+                "https://sourceforge.net/projects/Kit/files/x/download",
+                "sourceforge.net/projects/kit",
+            ),
+            (
+                "https://sourceforge.net/p/kit/code/ci/main",
+                "sourceforge.net/projects/kit",
+            ),
+            (
+                "https://sourceforge.net/projects",
+                "sourceforge.net/projects",
+            ),
+            ("https://sourceforge.net/p", "sourceforge.net/p"),
+            // Hosts that are not on the list keep everything.
+            ("https://good.example/a/b/c", "good.example/a/b/c"),
+            ("https://gitlab.example/a/b/-/c", "gitlab.example/a/b/-/c"),
+        ] {
+            assert_eq!(ok(raw).key, key, "{raw}");
+        }
+    }
+
+    #[test]
+    fn an_owners_page_keeps_its_name_and_capitals_in_a_section_name_do_not_matter() {
+        // `.git` is the project's own suffix: on an owner's page it is part of the name.
+        assert_eq!(
+            ok("https://codeberg.org/Evil.git").key,
+            "codeberg.org/evil.git"
+        );
+        assert_eq!(ok("https://gitlab.com/Evil.git").key, "gitlab.com/evil.git");
+        assert_eq!(
+            ok("https://bitbucket.org/Evil.git/").key,
+            "bitbucket.org/evil.git"
+        );
+        assert_eq!(
+            ok("https://huggingface.co/Spaces/Evil/Drainer/tree/main").key,
+            "huggingface.co/spaces/evil/drainer"
+        );
+        assert_eq!(
+            ok("https://sourceforge.net/P/Kit/code").key,
+            "sourceforge.net/projects/kit"
+        );
+        assert_eq!(
+            ok("https://sourceforge.net/PROJECTS/Kit/files").key,
+            "sourceforge.net/projects/kit"
+        );
+    }
+
+    #[test]
+    fn the_href_of_a_project_link_stops_at_the_project_in_the_capitals_it_was_written_in() {
+        for (raw, href) in [
+            (
+                "https://gitlab.com/Evil/Kit/-/issues/666",
+                "https://gitlab.com/Evil/Kit",
+            ),
+            (
+                "https://gitlab.com/a/B/c/Kit/-/tree/main?x=1#y",
+                "https://gitlab.com/a/B/c/Kit",
+            ),
+            (
+                "https://gitlab.com/Evil/Kit.git",
+                "https://gitlab.com/Evil/Kit",
+            ),
+            (
+                "https://invent.kde.org/Utils/Kate/-/merge_requests/1",
+                "https://invent.kde.org/Utils/Kate",
+            ),
+            (
+                "https://codeberg.org/Evil/Kit/issues/1",
+                "https://codeberg.org/Evil/Kit",
+            ),
+            (
+                "https://www.bitbucket.org/Evil/Kit/src/main/x",
+                "https://www.bitbucket.org/Evil/Kit",
+            ),
+            (
+                "https://huggingface.co/spaces/Evil/Drainer/discussions/3",
+                "https://huggingface.co/spaces/Evil/Drainer",
+            ),
+            (
+                "https://sourceforge.net/p/Kit/code/ci/main",
+                "https://sourceforge.net/projects/Kit",
+            ),
+            (
+                "https://sourceforge.net/projects/Kit/files/x",
+                "https://sourceforge.net/projects/Kit",
+            ),
+            // An owner's page, another part of the platform and other hosts are kept as they are.
+            ("https://gitlab.com/Evil", "https://gitlab.com/Evil"),
+            ("https://codeberg.org/Evil/", "https://codeberg.org/Evil/"),
+            (
+                "https://huggingface.co/Evil/Model/tree/main",
+                "https://huggingface.co/Evil/Model/tree/main",
+            ),
+            (
+                "https://huggingface.co/spaces/Evil",
+                "https://huggingface.co/spaces/Evil",
+            ),
+            (
+                "https://sourceforge.net/directory/x",
+                "https://sourceforge.net/directory/x",
+            ),
+            (
+                "https://github.com/Evil/Kit/issues/1",
+                "https://github.com/Evil/Kit/issues/1",
+            ),
+            ("https://good.example/a/B/c", "https://good.example/a/B/c"),
+        ] {
+            let link = ok(raw);
+            assert_eq!(link.href, href, "{raw}");
+            // The link and its key still agree.
+            assert_eq!(ok(&link.href).key, link.key, "{raw}");
         }
     }
 

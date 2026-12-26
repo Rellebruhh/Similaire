@@ -59,6 +59,8 @@ fn fixture() -> Fixture {
         shared_hosts: SHARED,
         allow: &raw.allow.join("\n"),
         deny: &raw.deny.join("\n"),
+        open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+        ignored_pages: "",
     })
     .unwrap();
     let threats = Threats::new(
@@ -80,6 +82,7 @@ fn known(case: &Case) -> Known {
     Known {
         first_seen: case.first_seen,
         published: case.published,
+        ..Known::default()
     }
 }
 
@@ -178,6 +181,8 @@ fn env_limits(
         shared_hosts: SHARED,
         allow,
         deny,
+        open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+        ignored_pages: "",
     })
     .unwrap();
     let threats = Threats::new(domains, urls, gone_keys, gone_hosts, &policy);
@@ -272,6 +277,8 @@ fn misspelled_policy_fields_are_errors() {
             shared_hosts: SHARED,
             allow: "",
             deny: "",
+            open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+            ignored_pages: "",
         })
     };
     assert!(files(LIMITS).is_ok());
@@ -454,6 +461,7 @@ fn the_earliest_of_every_date_counts_for_a_site() {
         let known = Known {
             first_seen: at(first_seen),
             published: false,
+            ..Known::default()
         };
         reasons(&e, &[c], &known)
     };
@@ -487,6 +495,7 @@ fn a_site_without_any_date_waits_unless_it_was_seen_long_ago() {
     let seen = |first_seen| Known {
         first_seen,
         published: false,
+        ..Known::default()
     };
     assert_eq!(reasons(&e, &[c.clone()], &seen(at("2026-11-25"))), set(&[]));
     assert_eq!(
@@ -503,6 +512,7 @@ fn a_published_or_reviewed_site_skips_the_age_rule() {
     let published = Known {
         first_seen: None,
         published: true,
+        ..Known::default()
     };
     assert_eq!(reasons(&e, &[young.clone()], &published), set(&[]));
     assert_eq!(
@@ -524,6 +534,7 @@ fn a_repo_is_judged_only_by_its_own_creation_date_whatever_else_is_known() {
     let known = Known {
         first_seen: at("2025-01-01"),
         published: true,
+        ..Known::default()
     };
     assert_eq!(
         reasons(&e, &[young.clone()], &known),
@@ -792,7 +803,7 @@ fn name_and_tagline_come_from_the_most_trusted_source_in_any_input_order() {
 }
 
 #[test]
-fn within_one_source_the_oldest_listing_names_the_app_and_the_newest_is_listed_first() {
+fn within_one_source_the_oldest_listing_names_the_app_and_is_listed_first() {
     let e = env();
     let mut old = homepage();
     old.name = "Old post".into();
@@ -804,8 +815,9 @@ fn within_one_source_the_oldest_listing_names_the_app_and_the_newest_is_listed_f
     new.source_url = "https://news.example/new".into();
     let entry = entry_json(&e, &[old, new]);
     assert_eq!(entry["name"], "Old post");
-    assert_eq!(entry["sources"][0]["url"], "https://news.example/new");
-    assert_eq!(entry["sources"][1]["url"], "https://news.example/old");
+    // The page the name comes from is first. The others follow, newest first.
+    assert_eq!(entry["sources"][0]["url"], "https://news.example/old");
+    assert_eq!(entry["sources"][1]["url"], "https://news.example/new");
 }
 
 #[test]
@@ -1060,6 +1072,7 @@ fn dates_are_written_in_whole_seconds_and_the_two_stamps_are_now() {
         &Known {
             first_seen: at("2020-01-01"),
             published: true,
+            ..Known::default()
         },
         &e.policy,
         &e.threats,
@@ -1092,13 +1105,14 @@ fn sources_are_in_trust_order_newest_first_and_at_most_twenty() {
         sources[0],
         serde_json::json!({"kind": "flathub", "url": "https://flathub.example/x"})
     );
+    // The oldest of Hacker News first, then the next older ones: the newest six pages don't fit.
     assert_eq!(
         sources[1],
-        serde_json::json!({"kind": "hackernews", "url": "https://news.example/24"})
+        serde_json::json!({"kind": "hackernews", "url": "https://news.example/18"})
     );
     assert_eq!(
         sources[19],
-        serde_json::json!({"kind": "hackernews", "url": "https://news.example/06"})
+        serde_json::json!({"kind": "hackernews", "url": "https://news.example/00"})
     );
     // The same listing twice is one source.
     let twice = entry_json(&e, &[homepage(), homepage()]);
@@ -1392,6 +1406,7 @@ fn a_lookup_is_judged_like_any_github_record() {
     let published = Known {
         first_seen: None,
         published: true,
+        ..Known::default()
     };
     let mut young = lookup("good/app");
     young.created_at = at("2026-12-18");
@@ -1452,6 +1467,8 @@ fn policy_with(allow: &str, deny: &str) -> Result<Policy, similaire_core::Policy
         shared_hosts: SHARED,
         allow,
         deny,
+        open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+        ignored_pages: "",
     })
 }
 
@@ -1528,7 +1545,6 @@ fn category_keywords_count_next_to_punctuation_too() {
 #[test]
 fn a_deny_line_copied_from_a_key_with_capitals_takes_the_app_down() {
     for url in [
-        "https://huggingface.co/spaces/Evil/Drainer",
         "https://marketplace.visualstudio.com/items?itemName=Evil.ext",
         "https://play.google.com/store/apps/details?id=com.Evil.app",
         "https://evil.example/App",
@@ -1620,14 +1636,11 @@ fn allow_is_compared_with_the_exact_key() {
         let e = env_with(allow, "", "", "", "", "");
         reasons(&e, &[young(url)], &Known::default())
     };
-    let url = "https://huggingface.co/spaces/Some/App";
-    assert_eq!(held("huggingface.co/spaces/Some/App", url), set(&[]));
-    assert_eq!(
-        held("huggingface.co/spaces/some/app", url),
-        set(&[Reason::TooNew])
-    );
-    assert_eq!(held("huggingface.co/spaces", url), set(&[Reason::TooNew]));
-    assert_eq!(held("huggingface.co", url), set(&[Reason::TooNew]));
+    let url = "https://good.example/Some/App";
+    assert_eq!(held("good.example/Some/App", url), set(&[]));
+    assert_eq!(held("good.example/some/app", url), set(&[Reason::TooNew]));
+    assert_eq!(held("good.example/Some", url), set(&[Reason::TooNew]));
+    assert_eq!(held("good.example", url), set(&[Reason::TooNew]));
 }
 
 #[test]
@@ -1665,7 +1678,8 @@ fn a_line_that_cannot_be_a_key_is_a_policy_error_naming_the_file_and_line() {
         "good.example/app#p-2",
         "marketplace.visualstudio.com/items?itemName=a.b",
         "play.google.com/store/apps/details?id=com.evil.app",
-        "huggingface.co/spaces/Evil/Drainer",
+        "huggingface.co/spaces/evil/drainer",
+        "gitlab.com/group/sub/kit",
     ] {
         assert!(policy_with(line, line).is_ok(), "{line}");
     }
@@ -1693,6 +1707,16 @@ fn a_line_that_would_never_match_is_refused_with_the_key_that_would() {
         ("evil.example/app?ref=hn", "evil.example/app"),
         ("evil.example//app", "evil.example/app"),
         ("evil.example/a%2Db", "evil.example/a-b"),
+        ("gitlab.com/evil/kit/-/tree/main", "gitlab.com/evil/kit"),
+        (
+            "codeberg.org/evil/kit/src/branch/main",
+            "codeberg.org/evil/kit",
+        ),
+        ("sourceforge.net/p/kit/code", "sourceforge.net/projects/kit"),
+        (
+            "huggingface.co/spaces/evil/drainer/tree/main",
+            "huggingface.co/spaces/evil/drainer",
+        ),
         ("good.example#p", "good.example/#p"),
     ] {
         for (allow, deny, file) in [(line, "", "allow.txt"), ("", line, "deny.txt")] {
@@ -1780,6 +1804,40 @@ fn allow_never_clears_gone_not_even_for_a_host() {
 }
 
 // --- listed addresses --------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_listed_file_holds_every_page_of_its_project_on_other_code_hosts() {
+    let urls = "https://gitlab.com/evil/kit/-/raw/main/setup.sh\n\
+        https://codeberg.org/evil/tool/raw/branch/main/x.sh\n\
+        https://huggingface.co/spaces/evil/drainer/resolve/main/app.py\n\
+        https://sourceforge.net/projects/evilkit/files/setup/download";
+    let e = env_with("", "", "", urls, "", "");
+    let held = |url: &str| {
+        reasons(&e, &[listing("hackernews", url)], &Known::default())
+            == set(&[Reason::ThreatListed])
+    };
+    for url in [
+        "https://gitlab.com/evil/kit",
+        "https://gitlab.com/evil/kit/-/tree/main",
+        "https://gitlab.com/Evil/Kit.git",
+        "https://codeberg.org/evil/tool",
+        "https://codeberg.org/evil/tool/src/branch/main",
+        "https://huggingface.co/spaces/evil/drainer",
+        "https://huggingface.co/spaces/evil/drainer/tree/main",
+        "https://sourceforge.net/projects/evilkit",
+        "https://sourceforge.net/p/evilkit/code",
+    ] {
+        assert!(held(url), "{url}");
+    }
+    for url in [
+        "https://gitlab.com/evil/other/-/tree/main",
+        "https://codeberg.org/evil/other",
+        "https://huggingface.co/spaces/evil/other",
+        "https://sourceforge.net/p/other/code",
+    ] {
+        assert!(!held(url), "{url}");
+    }
+}
 
 #[test]
 fn a_listed_address_is_found_whatever_the_capitals_escapes_and_slashes() {
@@ -1890,6 +1948,7 @@ fn without_a_speaker_the_oldest_dated_listing_leads_and_ties_go_to_the_more_trus
     let seen = Known {
         first_seen: at("2025-01-01"),
         published: false,
+        ..Known::default()
     };
     let alone = judge_in(&e, &all[3..], &seen).entry.unwrap();
     assert_eq!(alone.name, "Undated");
@@ -1979,6 +2038,8 @@ fn a_duplicate_category_slug_is_a_policy_error() {
         shared_hosts: SHARED,
         allow: "",
         deny: "",
+        open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+        ignored_pages: "",
     });
     assert!(result.is_err());
 }
@@ -2521,7 +2582,7 @@ mod schema_fit {
             first_seen in date(),
         ) {
             let e = env();
-            let known = Known { first_seen, published: false };
+            let known = Known { first_seen, published: false, ..Known::default() };
             prop_assert_eq!(judge_in(&e, &list, &known), judge_in(&e, &shuffled, &known));
         }
     }
@@ -2539,7 +2600,7 @@ mod schema_fit {
             published in any::<bool>(),
         ) {
             let e = env_with("good.example/app\ngithub.com/good/app", "", "", "", "", "");
-            let known = Known { first_seen, published };
+            let known = Known { first_seen, published, ..Known::default() };
             let judged = judge_in(&e, &list, &known);
             prop_assert_eq!(judged.entry.is_some(), judged.reasons.is_empty());
             if let Some(entry) = judged.entry {
@@ -2547,4 +2608,160 @@ mod schema_fit {
             }
         }
     }
+}
+
+#[test]
+fn every_source_keeps_a_place_for_its_oldest_listing_before_any_gets_a_second() {
+    let e = env();
+    // Twenty pages of a store that ranks first, newer than everything, and one old page of each of two others.
+    let mut list = Vec::new();
+    for i in 0..20 {
+        let mut c = listing("flathub", "https://good.example/");
+        c.source_url = format!("https://flathub.example/{i:02}");
+        c.created_at = at(&format!("2026-06-{:02}", i + 1));
+        list.push(c);
+    }
+    let mut old_news = listing("hackernews", "https://good.example/");
+    old_news.source_url = "https://news.example/old".into();
+    old_news.created_at = at("2020-01-01");
+    let mut old_launch = listing("peerpush", "https://good.example/");
+    old_launch.source_url = "https://peerpush.example/old".into();
+    old_launch.created_at = at("2020-01-01");
+    list.extend([old_news, old_launch]);
+    let entry = entry_json(&e, &list);
+    let urls: Vec<&str> = entry["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["url"].as_str().unwrap())
+        .collect();
+    assert_eq!(urls.len(), 20);
+    assert!(urls.contains(&"https://news.example/old"), "{urls:?}");
+    assert!(urls.contains(&"https://peerpush.example/old"), "{urls:?}");
+    // Of the store, the two newest pages go.
+    assert!(!urls.contains(&"https://flathub.example/19"), "{urls:?}");
+    assert!(!urls.contains(&"https://flathub.example/18"), "{urls:?}");
+    assert!(urls.contains(&"https://flathub.example/17"), "{urls:?}");
+}
+
+#[test]
+fn the_lead_without_a_speaker_says_the_stored_name_and_tagline_first() {
+    let e = env();
+    let mut older = listing("peerpush", "https://good.example/");
+    older.name = "Other".into();
+    older.created_at = at("2020-01-01");
+    let mut name_only = listing("uneed", "https://good.example/");
+    name_only.name = " Stored  ".into();
+    name_only.tagline = Some("Another".into());
+    name_only.created_at = at("2026-01-01");
+    let mut both = listing("devhunt", "https://good.example/");
+    both.name = "Stored".into();
+    both.tagline = Some("Said before".into());
+    both.created_at = at("2026-06-01");
+    let known = Known {
+        name: Some("Stored".into()),
+        tagline: Some("Said before".into()),
+        published: true,
+        ..Known::default()
+    };
+    let lead = |list: &[Candidate], known: &Known| {
+        let judged = judge_in(&e, list, known);
+        judged.entry.unwrap().tagline
+    };
+    let all = [older.clone(), name_only.clone(), both.clone()];
+    assert_eq!(lead(&all, &known).as_deref(), Some("Said before"));
+    assert_eq!(
+        lead(&[older.clone(), name_only.clone()], &known).as_deref(),
+        Some("Another")
+    );
+    // With nothing stored, or nobody saying it, the oldest dated page leads.
+    assert_eq!(
+        lead(&all, &Known::default()).as_deref(),
+        Some("A small app")
+    );
+    let other = Known {
+        name: Some("Nobody says this".into()),
+        ..known
+    };
+    assert_eq!(lead(&all, &other).as_deref(), Some("A small app"));
+}
+
+#[test]
+fn only_an_open_licence_makes_an_app_open_source() {
+    let e = env();
+    let with = |license: &str| {
+        let mut c = homepage();
+        c.license = Some(license.into());
+        entry_json(&e, &[c])
+    };
+    for closed in [
+        "Freeware",
+        "Proprietary",
+        "Shareware",
+        "Unknown",
+        "LicenseRef-proprietary",
+        "Commercial",
+    ] {
+        let entry = with(closed);
+        assert_eq!(entry["license"], Value::Null, "{closed}");
+        assert_eq!(entry["open_source"], Value::Null, "{closed}");
+    }
+    // The spelling of the file is the one that is written, whatever the capitals.
+    for (given, written) in [
+        ("MIT", "MIT"),
+        ("mit", "MIT"),
+        ("apache-2.0", "Apache-2.0"),
+        ("GPL-3.0-ONLY", "GPL-3.0-only"),
+        ("AGPL-3.0-or-later", "AGPL-3.0-or-later"),
+    ] {
+        let entry = with(given);
+        assert_eq!(entry["license"], written, "{given}");
+        assert_eq!(entry["open_source"], true, "{given}");
+    }
+}
+
+#[test]
+fn a_stored_licence_that_is_no_longer_open_is_dropped() {
+    // A stored entry speaks again through its stand-in, so the same check drops what the file no longer lists.
+    let e = env();
+    let mut c = listing("flathub", "https://good.example/");
+    c.license = Some("LicenseRef-proprietary".into());
+    let mut record = repo("good/app");
+    record.license = Some("Freeware".into());
+    assert_eq!(entry_json(&e, &[c])["license"], Value::Null);
+    assert_eq!(entry_json(&e, &[record])["license"], Value::Null);
+}
+
+#[test]
+fn the_page_that_led_last_time_keeps_leading_and_comes_first() {
+    let e = env();
+    let mut led = listing("hackernews", "https://good.example/");
+    led.source_url = "https://news.example/led".into();
+    led.name = "Good".into();
+    led.tagline = Some("Old tagline".into());
+    led.created_at = at("2025-06-01");
+    // A copy of its words, older, from a source that ranks higher.
+    let mut copy = listing("peerpush", "https://good.example/");
+    copy.name = "Good".into();
+    copy.tagline = Some("Old tagline".into());
+    copy.license = Some("GPL-3.0-only".into());
+    copy.created_at = at("2020-01-01");
+    let known = |lead: Option<(&str, &str)>| Known {
+        name: Some("Good".into()),
+        tagline: Some("Old tagline".into()),
+        lead: lead.map(|(kind, url)| similaire_core::SourceRef {
+            kind: kind.into(),
+            url: url.into(),
+        }),
+        published: true,
+        ..Known::default()
+    };
+    let with = |k: &Known| judge_in(&e, &[copy.clone(), led.clone()], k).entry.unwrap();
+    let kept = with(&known(Some(("hackernews", "https://news.example/led"))));
+    assert_eq!(kept.license, None);
+    assert_eq!(kept.sources[0].url, "https://news.example/led");
+    // Nobody led before: the copy is older and leads.
+    let first = with(&known(None));
+    assert_eq!(first.license.as_deref(), Some("GPL-3.0-only"));
+    assert_eq!(first.sources[0].kind, "peerpush");
 }

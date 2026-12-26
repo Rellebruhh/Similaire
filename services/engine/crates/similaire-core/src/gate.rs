@@ -1,7 +1,7 @@
 //! The safety judge: given every listing of one app, decide whether it is published and build its entry.
 
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -35,7 +35,7 @@ const MAX_SCHEMA_SECOND: i64 = 253_402_300_799;
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
     BadUrl,
-    /// Not decided here: the caller knows which apps were taken down earlier.
+    /// An address that an earlier run took down covers the key. Only `allow.txt` lifts it.
     Delisted,
     Denied,
     EmptyName,
@@ -49,8 +49,9 @@ pub enum Reason {
     UnverifiedRepo,
 }
 
-/// Whether a key in `allow.txt` clears this reason. It clears `Delisted`, which the caller decides. It never clears a
-/// threat listing, a bad link, an entry in `deny.txt`, a repo that is gone, one nobody looked up or an empty name.
+/// Whether a key in `allow.txt` can clear this reason. For `Delisted` the line also needs a day that is not before the
+/// takedown (`Policy::clears_takedown`). It never clears a threat listing, a bad link, an entry in `deny.txt`, a repo
+/// that is gone, one nobody looked up or an empty name.
 pub fn allow_clears(reason: Reason) -> bool {
     matches!(
         reason,
@@ -64,10 +65,15 @@ pub fn allow_clears(reason: Reason) -> bool {
 }
 
 /// What earlier runs know of a key.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Known {
     pub first_seen: Option<Timestamp>,
     pub published: bool,
+    /// The name and tagline the catalog has for it. While anyone still says them, nobody else's words lead.
+    pub name: Option<String>,
+    pub tagline: Option<String>,
+    /// The page the name and tagline came from: the first of the entry's `sources`.
+    pub lead: Option<SourceRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +83,9 @@ pub struct Judged {
     /// `Some` when `reasons` is empty, except for a group made only of lookups, which never gets an entry.
     pub entry: Option<Entry>,
     pub reasons: BTreeSet<Reason>,
+    /// Hosts that no longer resolve and that this app's main links or its speakers' homepages point at. The caller
+    /// remembers them, because anyone could register such a name.
+    pub gone_hosts: BTreeSet<String>,
 }
 
 /// The first 32 hex characters of the SHA-256 of the key: 64 bits could be collided on purpose.
@@ -89,7 +98,7 @@ pub fn entry_id(key: &str) -> String {
 }
 
 /// What `schema/app.schema.json` allows in an `https` address.
-fn fits_https(s: &str) -> bool {
+pub(crate) fn fits_https(s: &str) -> bool {
     s.strip_prefix("https://").is_some_and(|rest| {
         !rest.is_empty()
             && s.chars().count() <= SCHEMA_MAX_URL
@@ -156,6 +165,15 @@ struct Listing<'a> {
     /// The `url` of a listing that also has a `repo_url`, unless it is refused or on a host that no longer resolves
     /// (anyone could register that name). A bad one is only ignored.
     homepage: Option<Link>,
+    /// The host of a `url` that was ignored because it no longer resolves.
+    dead_home: Option<String>,
+}
+
+/// An earlier takedown covers the key, and no line of `allow.txt` with a later day clears it.
+fn is_held_down(key: &str, policy: &Policy, threats: &Threats) -> bool {
+    threats
+        .delisted_since(key)
+        .is_some_and(|since| !policy.clears_takedown(key, since))
 }
 
 impl<'a> Listing<'a> {
@@ -168,11 +186,20 @@ impl<'a> Listing<'a> {
             return None;
         }
         let repo = read(&c.repo_url);
-        let (main, homepage) = if c.repo_url.is_some() {
-            let homepage = read(&c.url).filter(|h| !threats.is_gone_host(&h.host));
-            (repo.clone()?, homepage)
+        let (main, homepage, dead_home) = if c.repo_url.is_some() {
+            let home = read(&c.url);
+            let dead_home = home
+                .as_ref()
+                .filter(|h| threats.is_gone_host(&h.host))
+                .map(|h| h.host.clone());
+            // A name that once lapsed or was taken down can be registered by anyone, so it stays unused until a
+            // maintainer clears that very address.
+            let homepage = home.filter(|h| {
+                !threats.is_gone_host(&h.host) && !is_held_down(&h.key, policy, threats)
+            });
+            (repo.clone()?, homepage, dead_home)
         } else {
-            (read(&c.url)?, None)
+            (read(&c.url)?, None, None)
         };
         Some(Listing {
             c,
@@ -181,6 +208,7 @@ impl<'a> Listing<'a> {
             main,
             repo,
             homepage,
+            dead_home,
         })
     }
 
@@ -298,17 +326,26 @@ fn is_too_new(
         .is_none_or(|first| is_younger_than(first, now, days))
 }
 
-/// The listings that speak for the app: those from a `reviewed` source and, for a `github.com/` key, the repo's own
-/// record. Their order is the order of trust.
+/// The dead hosts that the main links and the speakers' homepages point at.
+fn dead_hosts(listings: &[Listing], speakers: &[&Listing], threats: &Threats) -> BTreeSet<String> {
+    let main = listings
+        .iter()
+        .filter(|l| threats.is_gone_host(&l.main.host))
+        .map(|l| l.main.host.clone());
+    let homes = speakers.iter().filter_map(|l| l.dead_home.clone());
+    main.chain(homes).collect()
+}
+
+/// The listings that speak for the app: those from a `reviewed` source and those of a platform for its own pages, such as
+/// the repo's own record for a `github.com/` key (`own_pages` in `sources.json`). Their order is the order of trust.
 fn speakers_of<'l, 'a>(
     listings: &'l [Listing<'a>],
     key: &str,
     policy: &Policy,
 ) -> Vec<&'l Listing<'a>> {
-    let is_repo = key.starts_with("github.com/");
     listings
         .iter()
-        .filter(|l| policy.is_reviewed(&l.c.source) || (is_repo && l.c.source == GITHUB_SOURCE))
+        .filter(|l| policy.is_reviewed(&l.c.source) || policy.speaks_for(&l.c.source, key))
         .collect()
 }
 
@@ -359,6 +396,9 @@ fn key_reasons(
     if policy.denies(key) {
         reasons.insert(Reason::Denied);
     }
+    if is_held_down(key, policy, threats) {
+        reasons.insert(Reason::Delisted);
+    }
     if key.starts_with("github.com/") && !listings.iter().any(|l| l.c.source == GITHUB_SOURCE) {
         reasons.insert(Reason::UnverifiedRepo);
     } else if is_too_new(key, listings, known, policy, now) {
@@ -377,14 +417,17 @@ fn key_reasons(
 /// Picks who leads and says what is wrong with the text.
 ///
 /// With speakers the most trusted one leads and every speaker's text is checked. Without one, every listing is open to
-/// anyone, so the lead is a clean listing: first from a source that many people edit, then the oldest dated one, ties
-/// going to the more trusted source. A cleared key never makes a listing lead while a clean one exists. When nobody is
+/// anyone, so the lead is a clean listing: first from a source that many people edit, then the page that led last
+/// time, then one that says the stored name and tagline, then one that says the stored name, then the oldest dated one and the undated ones last. Ties go
+/// to the more trusted source. So nobody can rename an app on a day its own source is quiet, or with a page that
+/// claims an older date. A cleared key never makes a listing lead while a clean one exists. When nobody is
 /// clean the most trusted listing's problems are the reasons.
 fn choose_lead<'l, 'a>(
     first: &'l Listing<'a>,
     listings: &'l [Listing<'a>],
     speakers: &[&'l Listing<'a>],
     allowed: bool,
+    known: &Known,
     policy: &Policy,
 ) -> (&'l Listing<'a>, BTreeSet<Reason>) {
     let max_name = policy.limits.max_name_chars.min(SCHEMA_MAX_NAME);
@@ -399,12 +442,39 @@ fn choose_lead<'l, 'a>(
         .iter()
         .map(|l| (l, text_reasons(l, max_name, policy)))
         .collect();
+    let max_tagline = policy.limits.max_tagline_chars.min(SCHEMA_MAX_TAGLINE);
+    // Names and taglines are compared the way they are published.
+    let stored_name = known.name.as_deref().map(|n| clean_line(n, max_name));
+    let stored_tagline = known.tagline.as_deref().map(|t| clean_line(t, max_tagline));
+    let says_name = |l: &Listing| {
+        stored_name
+            .as_ref()
+            .is_some_and(|n| !n.is_empty() && &clean_line(&l.c.name, max_name) == n)
+    };
+    let says_tagline = |l: &Listing| {
+        stored_tagline.as_ref().is_some_and(|t| {
+            l.c.tagline
+                .as_deref()
+                .is_some_and(|x| &clean_line(x, max_tagline) == t)
+        })
+    };
+    // The page that led last time, itself or its stand-in, keeps leading while it is listed or silent. A copy of its
+    // words can't take the lead, and the maker can still change them on their own page.
+    let led_before = |l: &Listing| {
+        known
+            .lead
+            .as_ref()
+            .is_some_and(|s| s.kind == l.c.source && s.url == l.c.source_url)
+    };
     let clean = judged
         .iter()
         .filter(|(_, r)| r.is_empty())
         .min_by_key(|(l, _)| {
             (
                 !policy.is_edited_by_many(&l.c.source),
+                !led_before(l),
+                !(says_name(l) && says_tagline(l)),
+                !says_name(l),
                 l.c.created_at.is_none(),
                 l.c.created_at,
                 l.rank,
@@ -432,7 +502,7 @@ fn choose_lead<'l, 'a>(
 /// the app is only held as `bad_url` when none is left.
 ///
 /// Every rule is checked, so one answer lists all the problems. Any reason holds the app. A key in `allow.txt` clears
-/// the reasons `allow_clears` names.
+/// the reasons `allow_clears` names, and a takedown only when the line has a day that is not before it.
 ///
 /// A group made only of lookups (`Candidate::lookup`) is judged the same way but gets no entry and no reason for
 /// that: the caller uses it to check apps it already stores.
@@ -449,10 +519,18 @@ pub fn judge(
             key: None,
             entry: None,
             reasons: BTreeSet::from([Reason::BadUrl]),
+            gone_hosts: BTreeSet::new(),
         };
     };
     let speakers = speakers_of(&listings, &key, policy);
-    let (lead, text) = choose_lead(first, &listings, &speakers, policy.allows(&key), policy);
+    let (lead, text) = choose_lead(
+        first,
+        &listings,
+        &speakers,
+        policy.allows(&key),
+        known,
+        policy,
+    );
 
     let mut reasons = text;
     reasons.extend(link_reasons(&listings, &speakers, policy, threats));
@@ -460,7 +538,8 @@ pub fn judge(
         &key, &listings, &speakers, known, policy, threats, now,
     ));
     if policy.allows(&key) {
-        reasons.retain(|r| !allow_clears(*r));
+        // A takedown is already weighed against the day of the line when its reason is made.
+        reasons.retain(|r| *r == Reason::Delisted || !allow_clears(*r));
     }
 
     let only_lookups = listings.iter().all(Listing::is_lookup);
@@ -470,6 +549,7 @@ pub fn judge(
         key: Some(key),
         entry,
         reasons,
+        gone_hosts: dead_hosts(&listings, &speakers, threats),
     }
 }
 
@@ -527,6 +607,7 @@ fn build_entry(
         l.c.license
             .as_deref()
             .filter(|x| fits_license(x))
+            .and_then(|x| policy.open_license(x))
             .map(str::to_owned)
     };
     let license = license_of(lead).or_else(|| record.and_then(|r| license_of(r)));
@@ -560,27 +641,7 @@ fn build_entry(
         speakers.iter().any(|l| l.c.archived)
     };
 
-    // In order of trust, newest first. A looked-up record is not somewhere the app was listed.
-    let mut listed: Vec<&Listing> = listings.iter().filter(|l| !l.c.lookup).collect();
-    listed.sort_by_key(|l| {
-        (
-            l.rank,
-            Reverse(l.c.created_at),
-            Reverse(l.c.last_activity_at),
-            l.c.source_url.clone(),
-        )
-    });
-    let mut sources: Vec<SourceRef> = Vec::new();
-    for l in listed {
-        let source = SourceRef {
-            kind: l.c.source.clone(),
-            url: l.c.source_url.clone(),
-        };
-        if !sources.contains(&source) {
-            sources.push(source);
-        }
-    }
-    sources.truncate(MAX_SOURCES);
+    let sources = kept_sources(listings, lead);
 
     Entry {
         id: entry_id(key),
@@ -606,6 +667,54 @@ fn build_entry(
         first_seen_at: now,
         checked_at: now,
     }
+}
+
+/// Where the app was listed, in order of trust and newest first within a source. A looked-up record is not somewhere
+/// the app was listed. At most `MAX_SOURCES` places: the oldest listing of each source comes first, then the second
+/// oldest of each, and so on. The next run reads this list as its memory of who lists the app, so twenty new pages
+/// must not push the real source out.
+fn kept_sources(listings: &[Listing], lead: &Listing) -> Vec<SourceRef> {
+    let mut listed: Vec<&Listing> = listings.iter().filter(|l| !l.c.lookup).collect();
+    listed.sort_by_key(|l| {
+        (
+            l.rank,
+            Reverse(l.c.created_at),
+            Reverse(l.c.last_activity_at),
+            l.c.source_url.clone(),
+        )
+    });
+    // The same page twice is one place.
+    let mut seen = BTreeSet::new();
+    listed.retain(|l| seen.insert((l.c.source.as_str(), l.c.source_url.as_str())));
+    // (place counted from the oldest listing of its source, position in the order above)
+    let mut counted: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut by_age: Vec<(usize, usize)> = Vec::new();
+    for (position, l) in listed.iter().enumerate().rev() {
+        let place = counted.entry(l.c.source.as_str()).or_default();
+        by_age.push((*place, position));
+        *place += 1;
+    }
+    by_age.sort_unstable();
+    // The page the name comes from always keeps its place, and comes first. A looked-up record is never in the list.
+    let lead_at = listed
+        .iter()
+        .position(|l| l.c.source == lead.c.source && l.c.source_url == lead.c.source_url);
+    by_age.truncate(MAX_SOURCES);
+    if let Some(at) = lead_at
+        && !by_age.iter().any(|(_, position)| *position == at)
+    {
+        by_age.pop();
+        by_age.push((0, at));
+    }
+    let mut kept: Vec<usize> = by_age.into_iter().map(|(_, position)| position).collect();
+    kept.sort_unstable_by_key(|position| (Some(*position) != lead_at, *position));
+    kept.into_iter()
+        .filter_map(|i| listed.get(i))
+        .map(|l| SourceRef {
+            kind: l.c.source.clone(),
+            url: l.c.source_url.clone(),
+        })
+        .collect()
 }
 
 /// Categories with a matching topic or label, or if there is none, a matching keyword in the name and tagline, or
@@ -666,6 +775,8 @@ mod tests {
             shared_hosts: "",
             allow: "",
             deny: "",
+            open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+            ignored_pages: "",
         })
         .unwrap()
     }

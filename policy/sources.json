@@ -58,6 +58,7 @@
     "name": "github",
     "reviewed": false,
     "urls": ["https://api.github.com/graphql"],
+    "own_pages": "github.com/",
     "terms": "Official API: https://docs.github.com/en/site-policy/acceptable-use-policies/github-acceptable-use-policies"
   },
   {
@@ -66,6 +67,7 @@
     "complete": true,
     "urls": ["https://addons.mozilla.org/api/v5/addons/search/"],
     "min_users": 1000,
+    "own_pages": "addons.mozilla.org/firefox/addon/",
     "terms": "Public API: https://mozilla.github.io/addons-server/topics/api/overview.html"
   },
   {
@@ -74,6 +76,7 @@
     "complete": true,
     "urls": ["https://open-vsx.org/api/-/search"],
     "min_users": 10000,
+    "own_pages": "open-vsx.org/extension/",
     "terms": "Public API, terms don't restrict automated reading: https://open-vsx.org/terms-of-use"
   },
   {
@@ -100,6 +103,7 @@
     "complete": true,
     "urls": ["https://huggingface.co/api/spaces"],
     "min_likes": 20,
+    "own_pages": "huggingface.co/spaces/",
     "terms": "Public API, 500 requests per 5 minutes: https://huggingface.co/docs/hub/rate-limits"
   },
   {

@@ -2,9 +2,13 @@
 
 use std::collections::{HashMap, HashSet};
 
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+
 use serde::Deserialize;
 
-use crate::gate::key_with_part;
+use crate::gate::{fits_https, key_with_part};
 use crate::link::parse_link;
 use crate::text::matchable;
 
@@ -18,6 +22,10 @@ pub struct PolicyFiles<'a> {
     pub shared_hosts: &'a str,
     pub allow: &'a str,
     pub deny: &'a str,
+    /// SPDX identifiers that make an app open source, one per line.
+    pub open_licenses: &'a str,
+    /// Pages whose listings count for nothing, one `https://` address per line.
+    pub ignored_pages: &'a str,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -29,6 +37,14 @@ pub enum PolicyError {
     },
     #[error("policy/sources.json: {0:?} is not a usable source name")]
     BadSourceName(String),
+    #[error(
+        "policy/ignored_pages.txt, line {line}: is not an https:// address. Write the page the way an entry lists it in `sources`"
+    )]
+    BadIgnoredPage { line: usize },
+    #[error(
+        "policy/sources.json: own_pages {0:?} must be lower case, start with a host and end with a slash"
+    )]
+    BadOwnPages(String),
     #[error("policy/sources.json: {0:?} appears twice")]
     DuplicateSource(String),
     #[error("policy/categories.json: {0:?} is not a usable category slug")]
@@ -43,6 +59,10 @@ pub enum PolicyError {
         line: usize,
         text: String,
     },
+    #[error(
+        "policy/allow.txt, line {line}: {text:?} has a second word that is not a date. Write the day you looked at it, like 2027-01-05"
+    )]
+    BadAllowDate { line: usize, text: String },
     #[error("policy/{file}, line {line}: {text:?} would never match. Write {key}")]
     NeverMatches {
         file: &'static str,
@@ -88,6 +108,13 @@ pub struct Source {
     /// for it.
     #[serde(default)]
     pub edited_by_many: bool,
+    /// Its answer lists everything it has, so an app it no longer names has been taken down there.
+    #[serde(default)]
+    pub complete: bool,
+    /// The start of the keys that are this platform's own, such as `github.com/`. A listing of the platform for such a
+    /// key speaks for the app, because the platform is the one place that can say what is on its own pages.
+    #[serde(default)]
+    pub own_pages: Option<String>,
 }
 
 /// One entry of `policy/categories.json`.
@@ -114,10 +141,99 @@ pub struct Policy {
     pub(crate) shared_hosts: HashSet<String>,
     /// The topics and labels of each category in lower case, in the order of `categories`.
     pub(crate) category_topics: Vec<HashSet<String>>,
-    allow: HashSet<String>,
-    /// In lower case.
-    deny: HashSet<String>,
+    /// The day a maintainer looked at the app, when the line has one.
+    allow: HashMap<String, Option<Date>>,
+    deny: Takedowns,
+    /// The spelling of each open licence, by its lower-case form.
+    open_licenses: HashMap<String, String>,
+    /// Addresses of pages, as an entry lists them in `sources`.
+    ignored_pages: HashSet<String>,
     rank: HashMap<String, usize>,
+}
+
+/// A list of addresses that cover themselves and what is below them. `deny.txt` and the apps that were taken down
+/// earlier are the same kind of list.
+///
+/// A line covers its own address and everything below it, in any capitals: the key itself, keys that go on with `/`, `?`
+/// or `#`, and, for a bare host that is not a shared platform, every subdomain. The list of takedowns is stricter on a
+/// shared platform (`exact_on_shared`): one listed page there says nothing about the pages below it, so a line there
+/// covers its own address and its `#part`s and nothing else.
+#[derive(Debug, Clone, Default)]
+pub struct Takedowns {
+    /// In lower case, with the day the line was written when there is one.
+    lines: HashMap<String, Option<Timestamp>>,
+    shared_hosts: HashSet<String>,
+    exact_on_shared: bool,
+}
+
+fn host_end(key: &str) -> usize {
+    key.find(['/', '?', '#']).unwrap_or(key.len())
+}
+
+impl Takedowns {
+    pub(crate) fn new(shared_hosts: HashSet<String>, exact_on_shared: bool) -> Takedowns {
+        Takedowns {
+            lines: HashMap::new(),
+            shared_hosts,
+            exact_on_shared,
+        }
+    }
+
+    pub(crate) fn insert(&mut self, line: &str, since: Option<Timestamp>) {
+        self.lines.insert(line.to_lowercase(), since);
+    }
+
+    pub(crate) fn remove(&mut self, line: &str) {
+        self.lines.remove(&line.to_lowercase());
+    }
+
+    /// Calls `visit` with the day of every line that covers the key until it answers true.
+    fn visit_covering(&self, key: &str, mut visit: impl FnMut(Option<Timestamp>) -> bool) -> bool {
+        let key = key.to_lowercase();
+        let end = host_end(&key);
+        let host = key.get(..end).unwrap_or_default();
+        let strict = self.exact_on_shared && self.shared_hosts.contains(host);
+        if let Some(since) = self.lines.get(&key)
+            && visit(*since)
+        {
+            return true;
+        }
+        for (i, c) in key.char_indices() {
+            if !matches!(c, '/' | '?' | '#') || (strict && c != '#') {
+                continue;
+            }
+            if let Some(since) = key.get(..i).and_then(|p| self.lines.get(p))
+                && visit(*since)
+            {
+                return true;
+            }
+        }
+        let mut rest = host;
+        while let Some((_, parent)) = rest.split_once('.') {
+            if !self.shared_hosts.contains(parent)
+                && let Some(since) = self.lines.get(parent)
+                && visit(*since)
+            {
+                return true;
+            }
+            rest = parent;
+        }
+        false
+    }
+
+    pub fn covers(&self, key: &str) -> bool {
+        self.visit_covering(key, |_| true)
+    }
+
+    /// The latest day among the lines that cover the key.
+    pub fn latest_since(&self, key: &str) -> Option<Timestamp> {
+        let mut latest = None;
+        self.visit_covering(key, |since| {
+            latest = latest.max(since);
+            false
+        });
+        latest
+    }
 }
 
 /// The lines of a list file: trimmed, without blanks and `#` comments.
@@ -142,19 +258,33 @@ fn key_of_line(line: &str, blocked: &[String]) -> Option<String> {
 
 /// The lines of `allow.txt` or `deny.txt`. Each must be the key the catalog would write, so a line that could never
 /// match is an error naming the right key instead of a takedown that silently does nothing. Capitals don't matter in
-/// `deny.txt`, because it is compared in lower case.
+/// `deny.txt`, because it is compared in lower case. A line of `allow.txt` may end in the day a maintainer looked at
+/// the app.
 fn key_lines(
     file: &'static str,
     text: &str,
     blocked: &[String],
-    ignore_case: bool,
-) -> Result<Vec<String>, PolicyError> {
+    is_allow: bool,
+) -> Result<Vec<(String, Option<Date>)>, PolicyError> {
     let mut keys = Vec::new();
     for (i, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
+        let (line, day) = match line.split_once(char::is_whitespace) {
+            Some((key, rest)) if is_allow => {
+                let day = rest
+                    .trim()
+                    .parse::<Date>()
+                    .map_err(|_| PolicyError::BadAllowDate {
+                        line: i + 1,
+                        text: raw.trim().to_owned(),
+                    })?;
+                (key, Some(day))
+            }
+            _ => (line, None),
+        };
         let Some(key) = key_of_line(line, blocked) else {
             return Err(PolicyError::BadKeyLine {
                 file,
@@ -162,10 +292,10 @@ fn key_lines(
                 text: line.to_owned(),
             });
         };
-        let same = if ignore_case {
-            key.to_lowercase() == line.to_lowercase()
-        } else {
+        let same = if is_allow {
             key == line
+        } else {
+            key.to_lowercase() == line.to_lowercase()
         };
         if !same {
             return Err(PolicyError::NeverMatches {
@@ -175,7 +305,7 @@ fn key_lines(
                 key,
             });
         }
-        keys.push(line.to_owned());
+        keys.push((line.to_owned(), day));
     }
     Ok(keys)
 }
@@ -207,6 +337,14 @@ impl Policy {
             if !is_slug(&source.name) {
                 return Err(PolicyError::BadSourceName(source.name.clone()));
             }
+            if let Some(own) = &source.own_pages
+                && (own.len() < 2
+                    || !own.ends_with('/')
+                    || own.starts_with('/')
+                    || *own != own.to_lowercase())
+            {
+                return Err(PolicyError::BadOwnPages(own.clone()));
+            }
             if rank.insert(source.name.clone(), i).is_some() {
                 return Err(PolicyError::DuplicateSource(source.name.clone()));
             }
@@ -223,13 +361,32 @@ impl Policy {
         let blocked_links: Vec<String> = list_lines(files.blocked_links)
             .map(|l| l.to_lowercase())
             .collect();
-        let allow: HashSet<String> = key_lines("allow.txt", files.allow, &blocked_links, false)?
-            .into_iter()
+        // Several lines for one key: the latest day counts, wherever the lines stand. A line without a day is the
+        // earliest, so an old plain line below a new dated one undoes nothing.
+        let mut allow: HashMap<String, Option<Date>> = HashMap::new();
+        for (key, day) in key_lines("allow.txt", files.allow, &blocked_links, true)? {
+            let latest = allow.entry(key).or_insert(day);
+            *latest = (*latest).max(day);
+        }
+        let mut ignored_pages = HashSet::new();
+        for (i, raw) in files.ignored_pages.lines().enumerate() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            // Not a message with the line: only the number says where it is.
+            if !fits_https(line) {
+                return Err(PolicyError::BadIgnoredPage { line: i + 1 });
+            }
+            ignored_pages.insert(line.to_owned());
+        }
+        let shared_hosts: HashSet<String> = list_lines(files.shared_hosts)
+            .filter_map(|h| crate::threat::host_name(&h))
             .collect();
-        let deny: HashSet<String> = key_lines("deny.txt", files.deny, &blocked_links, true)?
-            .into_iter()
-            .map(|k| k.to_lowercase())
-            .collect();
+        let mut deny = Takedowns::new(shared_hosts.clone(), false);
+        for (line, _) in key_lines("deny.txt", files.deny, &blocked_links, false)? {
+            deny.insert(&line, None);
+        }
 
         // `matchable` turns a dash into a space, so a phrase like `free v-bucks` only matches if both sides went
         // through it.
@@ -270,12 +427,14 @@ impl Policy {
             lures,
             keywords,
             blocked_links,
-            shared_hosts: list_lines(files.shared_hosts)
-                .filter_map(|h| crate::threat::host_name(&h))
-                .collect(),
+            shared_hosts,
             category_topics,
             allow,
             deny,
+            open_licenses: list_lines(files.open_licenses)
+                .map(|id| (id.to_lowercase(), id))
+                .collect(),
+            ignored_pages,
             rank,
         })
     }
@@ -294,29 +453,60 @@ impl Policy {
 
     /// A maintainer cleared exactly this key in `allow.txt`.
     pub fn allows(&self, key: &str) -> bool {
-        self.allow.contains(key)
+        self.allow.contains_key(key)
     }
 
-    /// A line of `deny.txt` covers its own address and everything below it, in any capitals: the key itself, keys
-    /// that go on with `/`, `?` or `#`, and, for a bare host that is not a shared platform, every subdomain.
+    /// The line for this key has a day, and the takedown was written on that day or before. A line without a day
+    /// never clears a takedown: it was written before anyone knew of it.
+    pub fn clears_takedown(&self, key: &str, since: Timestamp) -> bool {
+        self.allow
+            .get(key)
+            .copied()
+            .flatten()
+            .is_some_and(|day| TimeZone::UTC.to_datetime(since).date() <= day)
+    }
+
+    /// A maintainer ignores this page: what it lists counts for nothing, and a stored source at this address is dropped.
+    pub fn ignores(&self, page: &str) -> bool {
+        self.ignored_pages.contains(page)
+    }
+
+    /// A line of `deny.txt` covers its own address and everything below it. See `Takedowns`.
     pub fn denies(&self, key: &str) -> bool {
-        let key = key.to_lowercase();
-        let host_end = key.find(['/', '?', '#']).unwrap_or(key.len());
-        let at_boundary = key
-            .char_indices()
-            .filter(|(_, c)| matches!(c, '/' | '?' | '#'))
-            .filter_map(|(i, _)| key.get(..i));
-        if self.deny.contains(&key) || at_boundary.into_iter().any(|p| self.deny.contains(p)) {
-            return true;
-        }
-        let mut host = key.get(..host_end).unwrap_or_default();
-        while let Some((_, parent)) = host.split_once('.') {
-            if self.deny.contains(parent) && !self.shared_hosts.contains(parent) {
-                return true;
-            }
-            host = parent;
-        }
-        false
+        self.deny.covers(key)
+    }
+
+    /// An empty list of earlier takedowns, which cover less than `deny.txt` does on a shared platform.
+    pub fn takedowns(&self) -> Takedowns {
+        Takedowns::new(self.shared_hosts.clone(), true)
+    }
+
+    /// The host is a shared platform, so one bad page there says nothing about the rest.
+    pub fn is_shared_host(&self, host: &str) -> bool {
+        self.shared_hosts.contains(host)
+    }
+
+    /// The source is marked `complete` in `sources.json`.
+    pub fn is_complete(&self, source: &str) -> bool {
+        self.source_rank(source)
+            .and_then(|i| self.sources.get(i))
+            .is_some_and(|s| s.complete)
+    }
+
+    /// The licence as `open_licenses.txt` spells it, when the text matches one of them without regard to capitals. Any
+    /// other text, such as `Freeware`, makes no app open source.
+    pub fn open_license(&self, text: &str) -> Option<&str> {
+        self.open_licenses
+            .get(&text.to_lowercase())
+            .map(String::as_str)
+    }
+
+    /// The source is a platform and the key is one of its own pages (`own_pages` in `sources.json`).
+    pub fn speaks_for(&self, source: &str, key: &str) -> bool {
+        self.source_rank(source)
+            .and_then(|i| self.sources.get(i))
+            .and_then(|s| s.own_pages.as_deref())
+            .is_some_and(|own| key.starts_with(own))
     }
 
     /// True for a source that anyone can edit, such as Wikidata.
@@ -350,6 +540,8 @@ mod tests {
             shared_hosts: "",
             allow: "",
             deny: "",
+            open_licenses: include_str!("../../../../../policy/open_licenses.txt"),
+            ignored_pages: "",
         }
     }
 
@@ -362,6 +554,7 @@ mod tests {
         real.shared_hosts = include_str!("../../../../../policy/shared_hosts.txt");
         real.allow = include_str!("../../../../../policy/allow.txt");
         real.deny = include_str!("../../../../../policy/deny.txt");
+        real.ignored_pages = include_str!("../../../../../policy/ignored_pages.txt");
         Policy::parse(&real).unwrap();
         let policy = Policy::parse(&files(LIMITS, SOURCES, CATEGORIES)).unwrap();
         assert_eq!(policy.limits.cooling_off_days, 30);
@@ -371,6 +564,38 @@ mod tests {
         assert!(policy.is_reviewed("flathub"));
         assert!(!policy.is_reviewed("github"));
         assert!(!policy.is_reviewed("nobody"));
+        assert_eq!(policy.open_license("mit"), Some("MIT"));
+        assert_eq!(policy.open_license("Freeware"), None);
+    }
+
+    #[test]
+    fn takedown_lines_cover_the_way_their_list_says() {
+        let shared: HashSet<String> = ["github.io".to_owned(), "github.com".to_owned()].into();
+        let line = |exact: bool, lines: &[&str]| {
+            let mut list = Takedowns::new(shared.clone(), exact);
+            for l in lines {
+                list.insert(l, None);
+            }
+            list
+        };
+        // A bare shared host never covers its subdomains, and a line on a shared host stays on its own address.
+        let strict = line(true, &["github.io", "github.com/o/r", "evil.example"]);
+        assert!(strict.covers("github.io"));
+        assert!(!strict.covers("x.github.io"));
+        assert!(!strict.covers("github.io/app"));
+        assert!(strict.covers("github.com/o/r"));
+        assert!(strict.covers("github.com/o/r#tool"));
+        assert!(!strict.covers("github.com/o/r/issues"));
+        assert!(!strict.covers("github.com/o/rr"));
+        // Anywhere else a line covers what is below it and every subdomain.
+        assert!(strict.covers("evil.example/a/b"));
+        assert!(strict.covers("x.evil.example"));
+        assert!(strict.covers("Evil.Example"));
+        assert!(!strict.covers("notevil.example"));
+        // deny.txt covers everything below, also on a shared host.
+        let loose = line(false, &["github.com/o"]);
+        assert!(loose.covers("github.com/o/r"));
+        assert!(!loose.covers("github.com/oo/r"));
     }
 
     #[test]

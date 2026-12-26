@@ -1,0 +1,9 @@
+# Pages whose listings the engine ignores completely, one address per line, written exactly as an entry lists it in
+# `sources`, for example: https://peerpush.example/launch/some-app
+#
+# What it is for: a page that gives an app a wrong name or description. Such a page leads for good once it has led for
+# a day, so a maintainer can name it here. Its listings are dropped before anything else, and an app that only this page
+# lists leaves the catalog. A page that led has no stand-in either, so the next run gives the app the words of the
+# pages that are left.
+#
+# What it is not: taking an app down. A bad app goes into deny.txt, and the page that lists it can stay.

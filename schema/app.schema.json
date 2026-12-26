@@ -63,6 +63,7 @@
       }
     },
     "sources": {
+      "description": "Where the app was listed. The first is the page that the name and tagline come from; for a repository they can come from the repository itself, which is never listed here. The others follow in the order of trust.",
       "type": "array",
       "minItems": 1,
       "maxItems": 20,

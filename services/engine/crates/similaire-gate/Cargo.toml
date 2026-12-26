@@ -1,0 +1,18 @@
+[package]
+name = "similaire-gate"
+description = "The command that reads the work folder, builds the catalog with similaire-core and writes the files to publish."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+similaire-core = { path = "../similaire-core", version = "0.1.0" }
+jiff = { version = "1.1", default-features = false, features = ["std", "serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2"
