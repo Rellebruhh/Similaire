@@ -445,3 +445,20 @@ func TestWikidataRowsThatDisagreeGiveTheSameListingInAnyOrder(t *testing.T) {
 		t.Errorf("the order of the rows changed the listing: %v", seen)
 	}
 }
+
+func TestWikidataStatsSayWhichLanguageWasChosen(t *testing.T) {
+	_, st, err, _, _, _ := wdRun(t, map[string][]byte{"Q166142": wdAnswer(
+		wdRow("Q1", "One", "", "https://one.example/", "Q1860"),
+		wdRow("Q2", "Two", "", "https://two.example/", ""),
+		wdRow("Q3", "Three", "", "https://three.example/", "Q188"),
+		wdRow("Q3", "Three", "", "https://three-too.example/", "Q150"),
+	)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The five other classes get one filler row each, with no language.
+	want := map[string]int{"English": 1, "no language": 6, "other language": 1}
+	if !reflect.DeepEqual(st.ByLanguage, want) || st.Multi != 1 || st.PerClass["Q166142"] != 4 || st.PerClass["Q341"] != 1 {
+		t.Errorf("by language %v, several websites %d, per class %v", st.ByLanguage, st.Multi, st.PerClass)
+	}
+}

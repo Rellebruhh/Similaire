@@ -53,6 +53,11 @@ type pagedStats struct {
 	Took time.Duration
 	// Distinct is the number of different items, for a source that lists an item once for every row it has.
 	Distinct int
+	// PerClass is the number of rows each class of Wikidata gave. ByLanguage says in which language the chosen website of an
+	// item was written, and Multi how many items had more than one website. Only Wikidata fills them.
+	PerClass   map[string]int
+	ByLanguage map[string]int
+	Multi      int
 }
 
 // pager makes the requests of one reader: a pause before every request but the first, a stop at pgMaxPages, and the

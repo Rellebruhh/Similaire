@@ -836,3 +836,36 @@ func TestPagedAnEmptyPageIsTheEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestAPausedSourceSaysWhy(t *testing.T) {
+	sources, _ := realPolicy(t)
+	paused := map[string]bool{}
+	for _, s := range sources {
+		if s.Paused != "" {
+			paused[s.Name] = true
+			if n := len([]rune(strings.TrimSpace(s.Paused))); n < 20 {
+				t.Errorf("%s is paused with a reason of %d characters: %q", s.Name, n, s.Paused)
+			}
+		}
+	}
+	// The MCP registry had over 100,000 entries on 2026-12-27 and is paused; nothing else is.
+	if len(paused) != 1 || !paused["mcp-registry"] {
+		t.Errorf("paused sources: %v", paused)
+	}
+}
+
+func TestMCPServersComeThroughGitHubTopics(t *testing.T) {
+	topics, err := Topics(policy(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	have := map[string]bool{}
+	for _, tp := range topics {
+		have[tp] = true
+	}
+	for _, want := range []string{"mcp-server", "mcp", "model-context-protocol"} {
+		if !have[want] {
+			t.Errorf("topic %q is not searched on GitHub", want)
+		}
+	}
+}

@@ -35,10 +35,17 @@ const wdQuery = `SELECT ?item ?itemLabel ?itemDescription ?site ?lang WHERE {
   SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
 }`
 
+// The kinds of language a website was given for, best first. English and none are equally good.
+const (
+	wdEnglish = iota
+	wdNoLanguage
+	wdOther
+)
+
 // wdEntity is the start of the address of an item, and wdEnglish is the address of the language English.
 const (
-	wdEntity  = "wikidata.org/entity/"
-	wdEnglish = "http://www.wikidata.org/entity/Q1860"
+	wdEntity     = "wikidata.org/entity/"
+	wdEnglishURI = "http://www.wikidata.org/entity/Q1860"
 )
 
 // wdValue is one value of a row of the answer.
@@ -60,7 +67,8 @@ type wdItem struct {
 	q     string
 	label string
 	desc  string
-	// sites maps every website to the best rank of the languages it was given for: 0 for English or none, 1 for others.
+	// sites maps every website to the best kind of language it was given for: wdEnglish, wdNoLanguage or wdOther. The first
+	// two are equally good.
 	sites map[string]int
 }
 
@@ -79,6 +87,7 @@ func readWikidata(ctx context.Context, c *safehttp.Client, s Source, l Limits, n
 	if err != nil {
 		return nil, st, err
 	}
+	st.PerClass, st.ByLanguage = map[string]int{}, map[string]int{}
 	p := newPager(ctx, c, s.Name, wdInterval, &st)
 	defer p.stop()
 	items := map[string]*wdItem{}
@@ -98,6 +107,7 @@ func readWikidata(ctx context.Context, c *safehttp.Client, s Source, l Limits, n
 			return nil, st, fmt.Errorf("%s: class %s: %w", s.Name, class, errEmptyClass)
 		}
 		st.Items += len(rows)
+		st.PerClass[class] = len(rows)
 		fit, n := decodeEach[wdBinding](rows)
 		odd += n
 		for range n {
@@ -120,9 +130,12 @@ func readWikidata(ctx context.Context, c *safehttp.Client, s Source, l Limits, n
 			it.desc = wdSmaller(it.desc, wdText(r.Desc))
 			if r.Site != nil && strings.TrimSpace(r.Site.Value) != "" {
 				site := strings.TrimSpace(r.Site.Value)
-				rank := 1
-				if r.Lang == nil || r.Lang.Value == wdEnglish {
-					rank = 0
+				rank := wdOther
+				switch {
+				case r.Lang == nil:
+					rank = wdNoLanguage
+				case r.Lang.Value == wdEnglishURI:
+					rank = wdEnglish
 				}
 				if old, seen := it.sites[site]; !seen || rank < old {
 					it.sites[site] = rank
@@ -149,6 +162,10 @@ func readWikidata(ctx context.Context, c *safehttp.Client, s Source, l Limits, n
 			st.leave(leftNoLink)
 		default:
 			site := wdBestSite(it.sites)
+			if len(it.sites) > 1 {
+				st.Multi++
+			}
+			st.ByLanguage[[...]string{"English", "no language", "other language"}[it.sites[site]]]++
 			list = append(list, Candidate{
 				Source: s.Name, SourceURL: "https://www.wikidata.org/wiki/" + it.q, Name: it.label, Tagline: text(it.desc), URL: &site, Topics: []string{},
 			})
@@ -249,8 +266,8 @@ func wdBestSite(sites map[string]int) string {
 	for site, rank := range sites {
 		key := wdBare(site)
 		switch {
-		case best == "", rank < bestRank:
-		case rank > bestRank:
+		case best == "", rank/2 < bestRank/2:
+		case rank/2 > bestRank/2:
 			continue
 		case len(key) != len(bestKey):
 			if len(key) > len(bestKey) {

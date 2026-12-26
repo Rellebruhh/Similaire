@@ -1,5 +1,5 @@
 [
-  { "slug": "ai-agents", "topics": ["ai-agent", "ai-agents", "agentic-ai"], "labels": [], "keywords": ["ai agent", "ai agents", "agents", "agentic", "coding agent", "autonomous agent"] },
+  { "slug": "ai-agents", "topics": ["ai-agent", "ai-agents", "agentic-ai", "mcp-server", "mcp", "model-context-protocol"], "labels": [], "keywords": ["ai agent", "ai agents", "agents", "agentic", "coding agent", "autonomous agent"] },
   { "slug": "ai-assistants", "topics": ["ai-assistant", "chatbot"], "labels": [], "keywords": ["ai assistant", "ai chat", "chatbot", "llm", "llms", "gpt", "claude", "language model", "language models", "ai-powered"] },
   { "slug": "automation", "topics": ["automation", "workflow-automation"], "labels": ["automation"], "keywords": ["automation", "automate", "automates", "workflow", "workflows", "macros", "scripting"] },
   { "slug": "backup-and-sync", "topics": ["backup", "file-sync"], "labels": [], "keywords": ["backup", "backups", "sync", "synchronise", "synchronize", "synchronisation", "cloud storage"] },
