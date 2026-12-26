@@ -133,7 +133,8 @@ type pgList[T any] struct {
 	min int64
 	// fetch asks the next page.
 	fetch func() (pgPage, error)
-	// restart makes fetch begin again at the first page. A list that has a minimum needs it, to be read a second time.
+	// restart makes fetch begin again at the first page, with another page size where the source has one. A list that has a
+	// minimum needs it, to be read a second time.
 	restart func()
 	// handle turns one decoded item into an outcome.
 	handle func(v T) pgOutcome
@@ -155,7 +156,8 @@ type pgPass struct {
 // stops after a page on which no item reaches the minimum. An item that comes back on a later page, because the list
 // shifted while it was read, is dropped. But a list that shifts skips an item for every one it repeats, and a skipped app
 // of a complete source leaves the catalog for a day. So a reading that dropped a repeat, or saw the total change, is
-// followed by a second one, and what the first did not have is added after it. Where both have an item the first stays.
+// followed by a second one with another page size (the source cuts its pages the same way every time, so a reading with the
+// same size repeats and skips the same items), and what the first did not have is added after it. Where both have an item the first stays.
 // There is no third reading.
 //
 // A list ends only next to a small item: when the source says there are no more pages, or gives an empty page, the page

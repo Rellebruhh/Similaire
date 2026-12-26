@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -263,6 +264,149 @@ func TestAListThatEndsNextToASmallItemIsFine(t *testing.T) {
 			list, _, err, _, _ := pgRun(t, p.read, p.source, p.serve(pages))
 			if err != nil || len(list) != 4 {
 				t.Errorf("got %d items and %v", len(list), err)
+			}
+		})
+	}
+}
+
+// pgSized is a store with the name of the parameter that sets the page size, and the sizes of the first and the second
+// reading.
+type pgSized struct {
+	pgStore
+	param         string
+	first, second string
+}
+
+func pgSizedStores() []pgSized {
+	var out []pgSized
+	for _, p := range pgShifts() {
+		switch p.name {
+		case "WordPress":
+			out = append(out, pgSized{p, "request[per_page]", "100", "80"})
+		case "Firefox":
+			out = append(out, pgSized{p, "page_size", "50", "40"})
+		case "OpenVSX":
+			out = append(out, pgSized{p, "size", "100", "80"})
+		}
+	}
+	return out
+}
+
+// pgCut is a list of ids cut into pages of size.
+func pgCut(p pgStore, ids []string, size int) [][]pgItem {
+	var pages [][]pgItem
+	for len(ids) > 0 {
+		n := min(size, len(ids))
+		pages = append(pages, pgIDList(p, ids[:n]...))
+		ids = ids[n:]
+	}
+	return pages
+}
+
+// pgDeterministic serves a list whose repeats and gaps depend only on the page size: with one size the source always
+// gives one item twice and leaves out another, with the other size it does the same to other items.
+func pgDeterministic(s pgSized, sizes *[]string) http.HandlerFunc {
+	var base []string
+	for i := 1; i <= 250; i++ {
+		base = append(base, fmt.Sprintf("g%03d", i))
+	}
+	view := func(size string) []string {
+		var out []string
+		skip, twice := "g100", "g200" // what the first page size does
+		if size == s.second {
+			skip, twice = "g150", "g050" // and what the other one does
+		}
+		for _, id := range base {
+			if id == skip {
+				continue
+			}
+			out = append(out, id)
+			if id == twice {
+				out = append(out, id)
+			}
+		}
+		return append(out, "s1", "s2", "s3")
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		size := r.URL.Query().Get(s.param)
+		*sizes = append(*sizes, size)
+		n, _ := strconv.Atoi(size)
+		if n == 0 {
+			http.Error(w, "no page size", http.StatusBadRequest)
+			return
+		}
+		s.serve(pgCut(s.pgStore, view(size), n))(w, r)
+	}
+}
+
+func TestTheSecondReadingUsesAnotherPageSize(t *testing.T) {
+	for _, s := range pgSizedStores() {
+		t.Run(s.name, func(t *testing.T) {
+			var sizes []string
+			list, st, err, log, _ := pgRun(t, s.read, s.source, pgDeterministic(s, &sizes))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Every item: the one the first size leaves out comes from the second reading, the one the second size leaves
+			// out was in the first.
+			if len(list) != 250 || st.Repeats != 1 || st.Added != 1 {
+				t.Errorf("%d items, repeats %d, added %d", len(list), st.Repeats, st.Added)
+			}
+			have := map[string]bool{}
+			for _, c := range list {
+				have[c.Name] = true
+			}
+			for _, id := range []string{"g100", "g150", "g050", "g200"} {
+				if !have[s.good(id).name(s.pgStore)] {
+					t.Errorf("%s is missing", id)
+				}
+			}
+			if list[len(list)-1].Name != s.good("g100").name(s.pgStore) {
+				t.Errorf("the item of the second reading goes last, got %q", list[len(list)-1].Name)
+			}
+			// The first reading asks for the usual size, and only the second one for the other.
+			switched := 0
+			for i, got := range sizes {
+				want := s.first
+				if switched > 0 {
+					want = s.second
+				}
+				if got != want {
+					if switched == 0 && got == s.second {
+						switched = i
+						continue
+					}
+					t.Fatalf("request %d asked for size %q, want %q: %v", i, got, want, sizes)
+				}
+			}
+			if switched == 0 || sizes[0] != s.first || sizes[len(sizes)-1] != s.second || log.n() != len(sizes) {
+				t.Errorf("sizes asked for: %v", sizes)
+			}
+		})
+	}
+}
+
+func TestAFirstReadingWithoutRepeatsAsksOnlyTheUsualSize(t *testing.T) {
+	for _, s := range pgSizedStores() {
+		t.Run(s.name, func(t *testing.T) {
+			var sizes []string
+			inner := func(w http.ResponseWriter, r *http.Request) {
+				sizes = append(sizes, r.URL.Query().Get(s.param))
+				var ids []string
+				for i := 1; i <= 120; i++ {
+					ids = append(ids, fmt.Sprintf("g%03d", i))
+				}
+				n, _ := strconv.Atoi(r.URL.Query().Get(s.param))
+				s.serve(pgCut(s.pgStore, append(ids, "s1"), n))(w, r)
+			}
+			if _, _, err, _, _ := pgRun(t, s.read, s.source, inner); err != nil {
+				t.Fatal(err)
+			}
+			for _, got := range sizes {
+				if got != s.first {
+					t.Errorf("asked for size %q: %v", got, sizes)
+					break
+				}
 			}
 		})
 	}

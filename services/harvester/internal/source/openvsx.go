@@ -43,12 +43,13 @@ func readOpenVSX(ctx context.Context, c *safehttp.Client, s Source, l Limits, no
 	}
 	p := newPager(ctx, c, s.Name, pgInterval, &st)
 	defer p.stop()
-	offset := 0
+	// A second reading asks for pages of another size, see wordpress.go.
+	offset, size := 0, 100
 	spec := pgList[ovItem]{
 		name: s.Name, min: int64(s.MinUsers),
 		fetch: func() (pgPage, error) {
 			q := url.Values{}
-			q.Set("size", "100")
+			q.Set("size", fmt.Sprint(size))
 			q.Set("offset", fmt.Sprint(offset))
 			q.Set("sortBy", "downloadCount")
 			q.Set("sortOrder", "desc")
@@ -70,7 +71,7 @@ func readOpenVSX(ctx context.Context, c *safehttp.Client, s Source, l Limits, no
 			offset += len(*answer.Extensions)
 			return pgPage{items: *answer.Extensions, more: answer.TotalSize == nil || int64(offset) < *answer.TotalSize, total: answer.TotalSize}, nil
 		},
-		restart: func() { offset = 0 },
+		restart: func() { offset, size = 0, 80 },
 		handle: func(v ovItem) pgOutcome {
 			o := pgOutcome{score: pgCount(v.Downloads), id: v.Namespace + "/" + v.Name}
 			name := v.DisplayName

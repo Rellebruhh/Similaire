@@ -48,7 +48,9 @@ func readWordPress(ctx context.Context, c *safehttp.Client, s Source, l Limits, 
 	}
 	p := newPager(ctx, c, s.Name, pgInterval, &st)
 	defer p.stop()
-	page := 0
+	// A second reading asks for pages of another size. The source cuts its pages the same way every time, so with the same size
+	// it repeats the same items and leaves out the same ones.
+	page, perPage := 0, 100
 	spec := pgList[wpItem]{
 		name: s.Name, min: int64(s.MinUsers),
 		fetch: func() (pgPage, error) {
@@ -56,7 +58,7 @@ func readWordPress(ctx context.Context, c *safehttp.Client, s Source, l Limits, 
 			q := url.Values{}
 			q.Set("action", "query_plugins")
 			q.Set("request[browse]", "popular")
-			q.Set("request[per_page]", "100")
+			q.Set("request[per_page]", fmt.Sprint(perPage))
 			q.Set("request[page]", fmt.Sprint(page))
 			for _, f := range wpFields {
 				q.Set("request[fields]["+f+"]", "0")
@@ -80,7 +82,7 @@ func readWordPress(ctx context.Context, c *safehttp.Client, s Source, l Limits, 
 			}
 			return pgPage{items: *answer.Plugins, more: answer.Info.Pages == nil || page < *answer.Info.Pages, total: answer.Info.Results}, nil
 		},
-		restart: func() { page = 0 },
+		restart: func() { page, perPage = 0, 80 },
 		handle: func(v wpItem) pgOutcome {
 			o := pgOutcome{score: pgCount(v.Installs), id: v.Slug}
 			if strings.TrimSpace(v.Name) == "" {

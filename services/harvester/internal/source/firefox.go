@@ -43,7 +43,8 @@ func readFirefox(ctx context.Context, c *safehttp.Client, s Source, l Limits, no
 	}
 	p := newPager(ctx, c, s.Name, pgInterval, &st)
 	defer p.stop()
-	page := 0
+	// A second reading asks for pages of another size, see wordpress.go.
+	page, pageSize := 0, 50
 	spec := pgList[ffItem]{
 		name: s.Name, min: int64(s.MinUsers),
 		fetch: func() (pgPage, error) {
@@ -51,7 +52,7 @@ func readFirefox(ctx context.Context, c *safehttp.Client, s Source, l Limits, no
 			q := url.Values{}
 			q.Set("type", "extension")
 			q.Set("sort", "users")
-			q.Set("page_size", "50")
+			q.Set("page_size", fmt.Sprint(pageSize))
 			q.Set("page", fmt.Sprint(page))
 			reply, err := p.get(base+"?"+q.Encode(), nil, ffMaxBytes)
 			if err != nil {
@@ -70,7 +71,7 @@ func readFirefox(ctx context.Context, c *safehttp.Client, s Source, l Limits, no
 			}
 			return pgPage{items: *answer.Results, more: answer.Next != nil && strings.TrimSpace(*answer.Next) != "", total: answer.Count}, nil
 		},
-		restart: func() { page = 0 },
+		restart: func() { page, pageSize = 0, 40 },
 		handle: func(v ffItem) pgOutcome {
 			o := pgOutcome{score: pgCount(v.Users), id: v.Slug}
 			name := ffText(v.Name, v.DefaultLocale)
