@@ -1264,3 +1264,134 @@ func TestLookupSplitsInTheMiddleOfALongLookup(t *testing.T) {
 		t.Errorf("%v %d", err, len(found))
 	}
 }
+
+// ---- fix round 1 ----
+
+func TestSearchOddRepoCountsOverAllPages(t *testing.T) {
+	nodes := func(from, n, odd int) []any {
+		var out []any
+		for i := 0; i < n; i++ {
+			r := ghRepo(fmt.Sprintf("o/r%d", from+i))
+			if i < odd {
+				r["stargazerCount"] = "many"
+			}
+			out = append(out, r)
+		}
+		return out
+	}
+	// 100 good repos, then a last page of 3 with one odd: fine for the source
+	g := newGH(t, func(i int, r ghReq) ghAnswer {
+		if i == 0 {
+			return searchPage(900, time.Time{}, "next", nodes(0, 100, 0)...)
+		}
+		return searchPage(900, time.Time{}, "", nodes(1000, 3, 1)...)
+	})
+	if got, err := runSearch(t, g, "a"); err != nil || len(got) != 102 {
+		t.Errorf("%d candidates, %v", len(got), err)
+	}
+	// 30 odd repos on the first page and none on the second are 15 percent of the source
+	g = newGH(t, func(i int, r ghReq) ghAnswer {
+		if i == 0 {
+			return searchPage(900, time.Time{}, "next", nodes(0, 100, 30)...)
+		}
+		return searchPage(900, time.Time{}, "", nodes(1000, 100, 0)...)
+	})
+	if _, err := runSearch(t, g, "a"); err == nil {
+		t.Error("the odd repos of the first page were forgotten")
+	}
+	// the same over topics: the odd repos of the first topic count too
+	g = newGH(t, func(i int, r ghReq) ghAnswer {
+		if i == 0 {
+			return searchPage(900, time.Time{}, "", nodes(0, 100, 30)...)
+		}
+		return searchPage(900, time.Time{}, "", nodes(1000*i, 100, 0)...)
+	})
+	if _, err := runSearch(t, g, "a", "b"); err == nil {
+		t.Error("the odd repos of the first topic were forgotten")
+	}
+}
+
+// oddRecord has what the gate would refuse the whole file for.
+func oddRecord(name string) map[string]any {
+	return ghRepo(name, with("pushedAt", "9999-12-31T00:00:00Z"), with("stargazerCount", -3), with("createdAt", "2020-01-02T03:04:05.678+02:00"))
+}
+
+func checkFitted(t *testing.T, c Candidate) {
+	t.Helper()
+	if c.LastActivityAt != nil || c.Stars != nil {
+		t.Errorf("a date in the year 9999 or a negative count got through: %v %v", c.LastActivityAt, c.Stars)
+	}
+	if c.CreatedAt == nil || c.CreatedAt.Format(time.RFC3339Nano) != "2020-01-02T01:04:05Z" {
+		t.Errorf("created_at is not whole seconds in UTC: %v", c.CreatedAt)
+	}
+	b, _ := json.Marshal(c)
+	readLikeRust(t, b, testNow)
+}
+
+func TestSearchResultPassesThroughFit(t *testing.T) {
+	g := newGH(t, func(i int, r ghReq) ghAnswer { return searchPage(900, time.Time{}, "", oddRecord("o/odd")) })
+	got, err := runSearch(t, g, "a")
+	if err != nil || len(got) != 1 {
+		t.Fatalf("%v %d", err, len(got))
+	}
+	checkFitted(t, got[0])
+}
+
+func TestLookupResultPassesThroughFit(t *testing.T) {
+	s := &lookupServer{repos: map[string]any{"o/odd": oddRecord("o/odd"), "o/old": oddRecord("n/new")}}
+	g := newGH(t, s.answer)
+	found, _, _, err := runLookup(t, g, "github.com/o/odd", "github.com/o/old")
+	if err != nil || len(found) != 2 {
+		t.Fatalf("%v %d", err, len(found))
+	}
+	for _, c := range found {
+		checkFitted(t, c)
+	}
+}
+
+// answerWith gives one alias a record and the errors that the test wants, the way GitHub could contradict itself.
+func answerWith(record any, errs ...map[string]any) func(i int, r ghReq) ghAnswer {
+	return func(i int, r ghReq) ghAnswer {
+		body := map[string]any{"data": map[string]any{"rateLimit": limitData(900, time.Time{}), "r0": record}}
+		var list []any
+		for _, e := range errs {
+			list = append(list, e)
+		}
+		if list != nil {
+			body["errors"] = list
+		}
+		return ghAnswer{body: body}
+	}
+}
+
+func notFound(path ...string) map[string]any {
+	return map[string]any{"type": "NOT_FOUND", "path": path, "message": "Could not resolve"}
+}
+
+func TestLookupNotFoundIsGoneOnlyForTheRepoItself(t *testing.T) {
+	for name, tc := range map[string]struct {
+		record any
+		errs   []map[string]any
+	}{
+		"a field of a repo that has a record": {ghRepo("o/a"), []map[string]any{notFound("r0", "owner")}},
+		"the repo next to its record":         {ghRepo("o/a"), []map[string]any{notFound("r0")}},
+		"a field of a repo without a record":  {nil, []map[string]any{notFound("r0", "owner")}},
+		"a field, twice":                      {nil, []map[string]any{notFound("r0", "licenseInfo"), notFound("r0", "owner")}},
+		"a path with a number":                {nil, []map[string]any{{"type": "NOT_FOUND", "path": []any{"r0", 0}}}},
+		"an empty path":                       {nil, []map[string]any{{"type": "NOT_FOUND", "path": []any{}}}},
+	} {
+		g := newGH(t, answerWith(tc.record, tc.errs...))
+		found, gone, renamed, err := runLookup(t, g, "github.com/o/a")
+		if err == nil || found != nil || gone != nil || renamed != nil {
+			t.Errorf("%s: %v %v %v %v", name, found, gone, renamed, err)
+		}
+		if err != nil && (strings.Contains(err.Error(), "o/a") || strings.Contains(err.Error(), testToken)) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// the plain case keeps working: the path is exactly the alias and there is no record
+	g := newGH(t, answerWith(nil, notFound("r0")))
+	if _, gone, _, err := runLookup(t, g, "github.com/o/a"); err != nil || !reflect.DeepEqual(gone, []string{"github.com/o/a"}) {
+		t.Errorf("%v %v", gone, err)
+	}
+}

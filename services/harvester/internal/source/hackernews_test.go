@@ -361,3 +361,35 @@ func hnExample(t *testing.T) Candidate {
 	}
 	return got[0]
 }
+
+func TestHackerNewsOddItemsAreCountedOverAllPages(t *testing.T) {
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC).Unix()
+	page := func(first, odd int) []any {
+		var p []any
+		for i := 0; i < 1000; i++ {
+			h := hnHit(first+i, now-int64(first+i))
+			if i < odd {
+				h["title"] = i
+			}
+			p = append(p, h)
+		}
+		return p
+	}
+	last := []any{hnHit(5001, 1), hnHit(5002, 2), map[string]any{"objectID": "5003", "title": 7, "url": "https://x.example/"}}
+	// 1,000 good posts and then a last page of 3 with one odd: 1 of 1,003 is fine, 1 of 3 is not a changed format
+	_, c, clock := hackerNews(t, page(1, 0), last)
+	got, err := runHN(t, c, clock)
+	if err != nil || len(got) != 1002 {
+		t.Errorf("%d candidates, %v", len(got), err)
+	}
+	// the odd posts of every page are added up: 150 of the first page and none later is 15 percent of 1,003
+	_, c, clock = hackerNews(t, page(1, 150), last[:2])
+	if _, err := runHN(t, c, clock); err == nil {
+		t.Error("the odd posts of the first page were forgotten")
+	}
+	// and the other way round
+	_, c, clock = hackerNews(t, page(1, 0), append(last[:2:2], map[string]any{"title": 1}, map[string]any{"title": 2}, map[string]any{"title": 3}))
+	if _, err := runHN(t, c, clock); err != nil {
+		t.Errorf("%v", err)
+	}
+}

@@ -250,33 +250,51 @@ func TestDecodeEachLeavesOutWhatDoesNotFit(t *testing.T) {
 		}
 		return out
 	}
-	got, err := decodeEach[item](raw(append(goods(19), `{"n":5,"v":"x"}`)...), l)
-	if err != nil || len(got) != 19 {
-		t.Fatalf("one odd item in 20: got %d items, %v", len(got), err)
+	got, odd := decodeEach[item](raw(append(goods(19), `{"n":5,"v":"x"}`)...))
+	if odd != 1 || len(got) != 19 {
+		t.Fatalf("one odd item in 20: got %d items and %d odd", len(got), odd)
 	}
 	// null is not an item, whatever the type is
-	got, err = decodeEach[item](raw(append(goods(19), `null`)...), l)
-	if err != nil || len(got) != 19 {
-		t.Fatalf("null: got %d items, %v", len(got), err)
+	got, odd = decodeEach[item](raw(append(goods(19), `null`)...))
+	if odd != 1 || len(got) != 19 {
+		t.Fatalf("null: got %d items and %d odd", len(got), odd)
 	}
-	_, err = decodeEach[item](raw(append(goods(17), `{"n":1}`, `[]`, `"x"`)...), l)
-	if err == nil || !strings.Contains(err.Error(), "3") || !strings.Contains(err.Error(), "20") {
-		t.Errorf("3 of 20 do not fit: got %v, want an error with both numbers", err)
+	got, odd = decodeEach[item](raw(append(goods(17), `{"n":1}`, `[]`, `"x"`)...))
+	if odd != 3 || len(got) != 17 {
+		t.Errorf("3 of 20: got %d items and %d odd", len(got), odd)
 	}
-	// exactly the ratio is still fine: 2 of 20
-	if _, err = decodeEach[item](raw(append(goods(18), `[]`, `[]`)...), l); err != nil {
-		t.Errorf("2 of 20 is the ratio itself: %v", err)
-	}
-	if got, err = decodeEach[item](nil, l); err != nil || len(got) != 0 {
-		t.Errorf("no items: %v, %v", got, err)
-	}
-	if _, err = decodeEach[item](raw(`[]`), l); err == nil {
-		t.Error("the only item does not fit and that is no error")
+	if got, odd = decodeEach[item](nil); odd != 0 || len(got) != 0 {
+		t.Errorf("no items: %v, %d", got, odd)
 	}
 	// the items that fit keep their order
-	got, _ = decodeEach[item](raw(`{"n":"1"}`, `[]`, `{"n":"2"}`, `{"n":"3"}`), Limits{MaxSourceLossRatio: 0.5})
-	if len(got) != 3 || got[0].N != "1" || got[1].N != "2" || got[2].N != "3" {
+	got, odd = decodeEach[item](raw(`{"n":"1"}`, `[]`, `{"n":"2"}`, `{"n":"3"}`))
+	if odd != 1 || len(got) != 3 || got[0].N != "1" || got[1].N != "2" || got[2].N != "3" {
 		t.Errorf("order: %+v", got)
+	}
+	_ = l
+}
+
+func TestTooOdd(t *testing.T) {
+	l := Limits{MaxSourceLossRatio: 0.1}
+	err := tooOdd(3, 20, l)
+	if err == nil || !strings.Contains(err.Error(), "3") || !strings.Contains(err.Error(), "20") {
+		t.Errorf("3 of 20: got %v, want an error with both numbers", err)
+	}
+	if err := tooOdd(2, 20, l); err != nil {
+		t.Errorf("2 of 20 is the ratio itself: %v", err)
+	}
+	if err := tooOdd(0, 0, l); err != nil {
+		t.Errorf("no items: %v", err)
+	}
+	if err := tooOdd(1, 1, l); err == nil {
+		t.Error("the only item does not fit and that is no error")
+	}
+	if err := tooOdd(0, 1000, l); err != nil {
+		t.Errorf("%v", err)
+	}
+	// counted over the whole source: 100 good items, then a page of 3 with one odd, is 1 of 103
+	if err := tooOdd(1, 103, l); err != nil {
+		t.Errorf("%v", err)
 	}
 }
 

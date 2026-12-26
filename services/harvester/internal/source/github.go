@@ -1,6 +1,7 @@
 package source
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -160,6 +161,9 @@ type ghClient struct {
 type ghError struct {
 	Type  string
 	Alias string // the first element of the path, when it is a string
+	// Exact is true when the path is that alias and nothing below it: the error is about the repo itself, not about a
+	// field of it.
+	Exact bool
 }
 
 var errorTypePattern = regexp.MustCompile(`^[A-Z][A-Z_]{0,39}$`)
@@ -180,7 +184,7 @@ func parseErrors(raw []json.RawMessage) []ghError {
 		if len(e.Path) > 0 {
 			alias, _ = e.Path[0].(string)
 		}
-		out = append(out, ghError{Type: e.Type, Alias: alias})
+		out = append(out, ghError{Type: e.Type, Alias: alias, Exact: alias != "" && len(e.Path) == 1})
 	}
 	return out
 }
@@ -291,6 +295,7 @@ func GitHubSearch(token string, topics []string) Reader {
 		}
 		seen := map[string]bool{}
 		var out []Candidate
+		odd, all := 0, 0
 		for _, topic := range topics {
 			query := fmt.Sprintf("topic:%s stars:>=%d fork:false archived:false pushed:>=%s sort:stars", topic, l.GitHubMinStars, pushed)
 			var after any
@@ -312,10 +317,8 @@ func GitHubSearch(token string, topics []string) Reader {
 				if json.Unmarshal(data["search"], &found) != nil || found.Nodes == nil {
 					return nil, errors.New("github search: the answer has no list of repos")
 				}
-				records, err := decodeEach[ghRecord](found.Nodes, l)
-				if err != nil {
-					return nil, fmt.Errorf("github search: %w", err)
-				}
+				records, n := decodeEach[ghRecord](found.Nodes)
+				odd, all = odd+n, all+len(found.Nodes)
 				for _, r := range records {
 					key := strings.ToLower(r.NameWithOwner)
 					if _, _, ok := r.split(); !ok || seen[key] || r.IsDisabled || r.IsPrivate || skipped(r, skip) {
@@ -329,6 +332,9 @@ func GitHubSearch(token string, topics []string) Reader {
 				}
 				after = *found.PageInfo.EndCursor
 			}
+		}
+		if err := tooOdd(odd, all, l); err != nil {
+			return nil, fmt.Errorf("github search: %w", err)
 		}
 		out = finish(out, now)
 		if len(out) == 0 {
@@ -450,6 +456,12 @@ func (g *ghClient) lookupChunk(ctx context.Context, chunk []lookupKey, total int
 	return append(first, second...), nil
 }
 
+// hasRecord says whether the answer holds a record for an alias.
+func hasRecord(data map[string]json.RawMessage, alias string) bool {
+	raw, ok := data[alias]
+	return ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
 // timedOut says whether an error is GitHub giving up on a query.
 func timedOut(err error) bool {
 	var se *safehttp.StatusError
@@ -514,7 +526,9 @@ func (g *ghClient) queryChunk(ctx context.Context, chunk []lookupKey, total int)
 		for _, e := range errs {
 			k := alias(e.Alias)
 			switch {
-			case e.Type == "NOT_FOUND" && k != nil:
+			case e.Type == "NOT_FOUND" && k != nil && e.Exact && !hasRecord(data, e.Alias):
+				// Only the repo's own absence says it is gone. A NOT_FOUND below the alias, or next to a record, is an
+				// answer that contradicts itself, and reading it as a deletion would take a living app down for good.
 				notFound[e.Alias] = true
 			case e.Type == "FORBIDDEN" && k != nil:
 				forbidden[e.Alias] = true

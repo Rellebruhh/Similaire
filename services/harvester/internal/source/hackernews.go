@@ -35,6 +35,7 @@ func HackerNews(ctx context.Context, c *safehttp.Client, s Source, l Limits, now
 	end := now.Unix()
 	seen := map[string]bool{}
 	var out []Candidate
+	odd, all := 0, 0
 	for page := 0; ; page++ {
 		if page == hnMaxPages {
 			return nil, fmt.Errorf("hackernews: still more than %d full pages: the window does not end", hnMaxPages)
@@ -59,10 +60,8 @@ func HackerNews(ctx context.Context, c *safehttp.Client, s Source, l Limits, now
 			return nil, errors.New("hackernews: the answer is not a list of hits")
 		}
 		raw := *answer.Hits
-		hits, err := decodeEach[hnPost](raw, l)
-		if err != nil {
-			return nil, fmt.Errorf("hackernews: %w", err)
-		}
+		hits, n := decodeEach[hnPost](raw)
+		odd, all = odd+n, all+len(raw)
 		for _, h := range hits {
 			if h.ObjectID == "" || h.URL == nil || strings.TrimSpace(*h.URL) == "" || seen[h.ObjectID] {
 				continue
@@ -96,6 +95,9 @@ func HackerNews(ctx context.Context, c *safehttp.Client, s Source, l Limits, now
 		if end <= start {
 			break
 		}
+	}
+	if err := tooOdd(odd, all, l); err != nil {
+		return nil, fmt.Errorf("hackernews: %w", err)
 	}
 	out = finish(out, now)
 	if len(out) == 0 {

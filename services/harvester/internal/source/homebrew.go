@@ -43,8 +43,8 @@ func Homebrew(ctx context.Context, c *safehttp.Client, s Source, l Limits, now t
 	if err := json.Unmarshal(reply.Body, &items); err != nil {
 		return nil, errors.New("homebrew: the answer is not a list")
 	}
-	casks, err := decodeEach[brewCask](items, l)
-	if err != nil {
+	casks, odd := decodeEach[brewCask](items)
+	if err := tooOdd(odd, len(items), l); err != nil {
 		return nil, fmt.Errorf("homebrew: %w", err)
 	}
 	var live []brewCask

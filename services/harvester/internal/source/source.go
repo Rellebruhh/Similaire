@@ -161,22 +161,29 @@ func readStrict(path string, into any) error {
 	return nil
 }
 
-// decodeEach decodes every item on its own. Items that don't fit are left out. When more than l.MaxSourceLossRatio of
-// them don't fit, the format has changed, and that is an error with both numbers.
-func decodeEach[T any](items []json.RawMessage, l Limits) ([]T, error) {
-	out := make([]T, 0, len(items))
+// decodeEach decodes every item on its own, leaves out what doesn't fit and says how many that were. null is not an item.
+func decodeEach[T any](items []json.RawMessage) (fit []T, odd int) {
+	fit = make([]T, 0, len(items))
 	for _, raw := range items {
 		var v T
 		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &v) != nil {
+			odd++
 			continue
 		}
-		out = append(out, v)
+		fit = append(fit, v)
 	}
-	if bad := len(items) - len(out); float64(bad) > l.MaxSourceLossRatio*float64(len(items)) {
-		return nil, fmt.Errorf("%d of %d items do not fit, which is more than the %g that is allowed: the format has probably changed",
-			bad, len(items), l.MaxSourceLossRatio)
+	return fit, odd
+}
+
+// tooOdd is an error with both numbers when more than l.MaxSourceLossRatio of all items of a source didn't fit: the
+// format has changed. A reader that reads page by page adds up both numbers and asks once at the end, because a last
+// page of 3 items with one odd one is no sign of a changed format.
+func tooOdd(odd, all int, l Limits) error {
+	if float64(odd) > l.MaxSourceLossRatio*float64(all) {
+		return fmt.Errorf("%d of %d items do not fit, which is more than the %g that is allowed: the format has probably changed",
+			odd, all, l.MaxSourceLossRatio)
 	}
-	return out, nil
+	return nil
 }
 
 // maxCount is the largest number the gate takes, 2^53, so that every number is exact in a double.
