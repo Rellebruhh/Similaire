@@ -2441,3 +2441,86 @@ fn an_app_under_a_takedown_does_not_wait() {
     let out = at(run(today, previous), &p, &lists, 0);
     assert!(out.waiting.is_empty());
 }
+
+// --- fix round 1, ruling D: a platform speaks for its own pages --------------------------------------------------------------
+
+#[test]
+fn a_platform_speaks_for_its_own_pages_against_a_newer_dated_page() {
+    // Open VSX gives no dates. Without a voice of its own any dated page would rename its extensions.
+    let p = policy();
+    let key = "open-vsx.org/extension/pub/ext";
+    let mut real = undated("open-vsx", &format!("https://{key}"));
+    real.name = "Real name".into();
+    let mut his = listing("peerpush", &format!("https://{key}"));
+    his.name = "His name".into();
+    his.tagline = Some("Buy my thing".into());
+    his.license = Some("MIT".into());
+    his.created_at = Some(now());
+    let before = stored_from(key, "open-vsx");
+    let out = at(
+        run(vec![real.clone(), his.clone()], vec![before]),
+        &p,
+        &Lists::default(),
+        0,
+    );
+    let e = entry(&out, key);
+    assert_eq!(e.name, "Real name");
+    assert_eq!(e.license, None);
+    // A stranger's bait text is not the platform's word, and doesn't hold the app.
+    his.name = "Free keygen".into();
+    let before = stored_from(key, "open-vsx");
+    let out = at(run(vec![real, his], vec![before]), &p, &Lists::default(), 0);
+    assert_eq!(entry(&out, key).name, "Real name");
+}
+
+#[test]
+fn a_platform_speaks_only_for_pages_below_its_own_address() {
+    // A listing of the platform for a key somewhere else is an ordinary listing.
+    let mut hostile = undated("open-vsx", "https://good.example");
+    hostile.name = "Free keygen".into();
+    let clean = listing("peerpush", "https://good.example");
+    let out = go(run(vec![hostile, clean], vec![]));
+    // Nobody speaks: the clean page leads and the platform's bait text does not hold the app.
+    assert_eq!(entry(&out, "good.example").name, "Example");
+}
+
+#[test]
+fn each_platform_of_the_policy_speaks_for_its_pages() {
+    let p = policy();
+    for (source, key) in [
+        ("github", "github.com/o/r"),
+        ("open-vsx", "open-vsx.org/extension/a/b"),
+        ("firefox-addons", "addons.mozilla.org/firefox/addon/x"),
+        ("huggingface-spaces", "huggingface.co/spaces/o/s"),
+    ] {
+        assert!(p.speaks_for(source, key), "{source}");
+        assert!(!p.speaks_for("peerpush", key), "{source}");
+        assert!(!p.speaks_for(source, "good.example"), "{source}");
+    }
+    assert!(
+        !p.speaks_for("github", "github.com"),
+        "an owner's page is not a repo"
+    );
+}
+
+#[test]
+fn a_value_for_own_pages_must_be_lower_case_with_a_final_slash() {
+    let with = |own: &str| {
+        let sources = format!(r#"[{{"name":"a","own_pages":"{own}"}}]"#);
+        Policy::parse(&PolicyFiles {
+            limits: LIMITS,
+            sources: &sources,
+            categories: CATEGORIES,
+            lures: LURES,
+            blocked_links: BLOCKED,
+            shared_hosts: SHARED,
+            allow: "",
+            deny: "",
+        })
+    };
+    assert!(with("example.org/items/").is_ok());
+    for bad in ["example.org/items", "Example.org/items/", "", "/"] {
+        let err = with(bad).unwrap_err().to_string();
+        assert!(err.contains("own_pages"), "{bad}: {err}");
+    }
+}

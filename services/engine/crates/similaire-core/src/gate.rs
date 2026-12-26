@@ -334,17 +334,16 @@ fn dead_hosts(listings: &[Listing], speakers: &[&Listing], threats: &Threats) ->
     main.chain(homes).collect()
 }
 
-/// The listings that speak for the app: those from a `reviewed` source and, for a `github.com/` key, the repo's own
-/// record. Their order is the order of trust.
+/// The listings that speak for the app: those from a `reviewed` source and those of a platform for its own pages, such as
+/// the repo's own record for a `github.com/` key (`own_pages` in `sources.json`). Their order is the order of trust.
 fn speakers_of<'l, 'a>(
     listings: &'l [Listing<'a>],
     key: &str,
     policy: &Policy,
 ) -> Vec<&'l Listing<'a>> {
-    let is_repo = key.starts_with("github.com/");
     listings
         .iter()
-        .filter(|l| policy.is_reviewed(&l.c.source) || (is_repo && l.c.source == GITHUB_SOURCE))
+        .filter(|l| policy.is_reviewed(&l.c.source) || policy.speaks_for(&l.c.source, key))
         .collect()
 }
 

@@ -33,6 +33,10 @@ pub enum PolicyError {
     },
     #[error("policy/sources.json: {0:?} is not a usable source name")]
     BadSourceName(String),
+    #[error(
+        "policy/sources.json: own_pages {0:?} must be lower case, start with a host and end with a slash"
+    )]
+    BadOwnPages(String),
     #[error("policy/sources.json: {0:?} appears twice")]
     DuplicateSource(String),
     #[error("policy/categories.json: {0:?} is not a usable category slug")]
@@ -99,6 +103,10 @@ pub struct Source {
     /// Its answer lists everything it has, so an app it no longer names has been taken down there.
     #[serde(default)]
     pub complete: bool,
+    /// The start of the keys that are this platform's own, such as `github.com/`. A listing of the platform for such a
+    /// key speaks for the app, because the platform is the one place that can say what is on its own pages.
+    #[serde(default)]
+    pub own_pages: Option<String>,
 }
 
 /// One entry of `policy/categories.json`.
@@ -317,6 +325,14 @@ impl Policy {
             if !is_slug(&source.name) {
                 return Err(PolicyError::BadSourceName(source.name.clone()));
             }
+            if let Some(own) = &source.own_pages
+                && (own.len() < 2
+                    || !own.ends_with('/')
+                    || own.starts_with('/')
+                    || *own != own.to_lowercase())
+            {
+                return Err(PolicyError::BadOwnPages(own.clone()));
+            }
             if rank.insert(source.name.clone(), i).is_some() {
                 return Err(PolicyError::DuplicateSource(source.name.clone()));
             }
@@ -439,6 +455,14 @@ impl Policy {
         self.source_rank(source)
             .and_then(|i| self.sources.get(i))
             .is_some_and(|s| s.complete)
+    }
+
+    /// The source is a platform and the key is one of its own pages (`own_pages` in `sources.json`).
+    pub fn speaks_for(&self, source: &str, key: &str) -> bool {
+        self.source_rank(source)
+            .and_then(|i| self.sources.get(i))
+            .and_then(|s| s.own_pages.as_deref())
+            .is_some_and(|own| key.starts_with(own))
     }
 
     /// True for a source that anyone can edit, such as Wikidata.
