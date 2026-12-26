@@ -12,6 +12,7 @@ use crate::policy::{Policy, Takedowns, list_lines};
 
 const GITHUB: &str = "github.com";
 const GITHUB_RAW: &str = "raw.githubusercontent.com";
+const GITHUB_CODELOAD: &str = "codeload.github.com";
 
 /// One spelling for a host name: lower case, without `www.` and a trailing dot, and in `xn--` form when it is not
 /// Latin. `None` for anything that can't be a host name, and for names without a dot.
@@ -74,9 +75,13 @@ pub struct Threats {
     delisted: Takedowns,
 }
 
-/// `raw.githubusercontent.com/o/r/…` is the same place as `github.com/o/r/…`.
+/// `raw.githubusercontent.com/o/r/…` and `codeload.github.com/o/r/…` are the same place as `github.com/o/r/…`.
 fn canonical_host(host: &str) -> &str {
-    if host == GITHUB_RAW { GITHUB } else { host }
+    if host == GITHUB_RAW || host == GITHUB_CODELOAD {
+        GITHUB
+    } else {
+        host
+    }
 }
 
 /// The decoded `name=value` pairs of a query, in lower case. A listed `%42ad.ext` is the same app as `Bad.ext`.
@@ -147,6 +152,11 @@ impl Threats {
             let owner = parts.next();
             if owner == Some("user-attachments") || matches!(parts.nth(1), Some("files" | "assets"))
             {
+                return;
+            }
+            // `github.com/owner/repo` is a repo's front page, which holds every project that people report by the
+            // address they know it by. The addresses below it name a file, and those still count.
+            if path.split('/').filter(|p| !p.is_empty()).count() == 2 {
                 return;
             }
         }
@@ -435,6 +445,118 @@ mod tests {
             "github.com",
         );
         assert!(raw.lists(&link("https://github.com/o/r")));
+    }
+
+    #[test]
+    fn a_report_of_a_repos_front_page_names_no_file() {
+        let urls = "https://github.com/front-owner/front-repo\n\
+            https://github.com/Front-Owner/Dotted.git\n\
+            https://github.com/front-owner/slashed/\n\
+            https://GitHub.com/FRONT-OWNER/Capital?tab=readme-ov-file\n";
+        let t = threats("", urls, "github.com");
+        for raw in [
+            "https://github.com/front-owner/front-repo",
+            "https://github.com/front-owner/dotted",
+            "https://github.com/front-owner/slashed",
+            "https://github.com/front-owner/capital",
+            "https://github.com/front-owner/front-repo/issues",
+        ] {
+            assert!(!t.lists(&link(raw)), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_file_in_a_repo_still_lists_the_repo() {
+        let urls = "https://github.com/front-owner/front-repo\n\
+            https://github.com/front-owner/front-repo/releases/download/v1/setup.zip\n\
+            https://github.com/Front-Owner/Dotted.git/blob/main/run.sh\n\
+            https://github.com/front-owner/slashed/archive/main.zip/";
+        let t = threats("", urls, "github.com");
+        for raw in [
+            "https://github.com/front-owner/front-repo",
+            "https://github.com/Front-Owner/Front-Repo.git",
+            "https://github.com/front-owner/dotted",
+            "https://github.com/front-owner/slashed/",
+        ] {
+            assert!(t.lists(&link(raw)), "{raw}");
+        }
+    }
+
+    #[test]
+    fn owner_pages_and_deeper_pages_are_read_as_before() {
+        let t = threats(
+            "",
+            "https://github.com/evil-owner\nhttps://github.com/deep-owner/deep-repo/wiki",
+            "github.com",
+        );
+        // An owner page is one segment: on a shared host that names no repo, now as before.
+        assert!(!t.lists(&link("https://github.com/evil-owner/some-repo")));
+        assert!(t.lists(&link("https://github.com/deep-owner/deep-repo")));
+        assert!(t.lists(&link("https://github.com/deep-owner/deep-repo/wiki/home")));
+        assert!(!t.lists(&link("https://github.com/deep-owner/other-repo")));
+    }
+
+    #[test]
+    fn a_front_page_listed_on_another_host_still_counts() {
+        let t = threats("", "https://plain.example/front/page", "");
+        assert!(t.lists(&link("https://plain.example/front/page")));
+        let shared = threats("", "https://gitlab.com/o/r", "gitlab.com");
+        assert!(shared.lists(&link("https://gitlab.com/o/r")));
+    }
+
+    #[test]
+    fn codeload_addresses_are_the_repo_like_raw_files() {
+        let urls = "https://codeload.github.com/Zip-Owner/Zip-Repo/zip/refs/heads/main\n\
+            https://codeload.github.com/tar-owner/tar-repo.git/legacy.tar.gz/refs/heads/dev";
+        let t = threats("", urls, "github.com");
+        assert!(t.lists(&link("https://github.com/zip-owner/zip-repo")));
+        assert!(t.lists(&link("https://github.com/tar-owner/tar-repo")));
+        assert!(!t.lists(&link("https://github.com/zip-owner/other-repo")));
+        assert!(!t.lists(&link("https://github.com/")));
+        // The host itself is the shared platform, not a listed name.
+        assert!(!t.lists(&link("https://codeload.github.com/")));
+    }
+
+    #[test]
+    fn a_shared_host_itself_stays_but_a_listed_page_on_it_is_held() {
+        let shared = include_str!("../../../../../policy/shared_hosts.txt");
+        let urls = "https://ntfy.sh/topic-that-spreads-malware\n\
+            https://ntfy.sh/x/y/payload.exe\n\
+            https://busybox.net/downloads/binaries/1.35.0-x86_64-linux-musl/busybox";
+        let t = threats("", urls, shared);
+        assert!(!t.lists(&link("https://ntfy.sh/")));
+        assert!(!t.lists(&link("https://ntfy.sh/docs")));
+        assert!(t.lists(&link("https://ntfy.sh/topic-that-spreads-malware")));
+        assert!(t.lists(&link("https://ntfy.sh/x/y")));
+        assert!(!t.lists(&link("https://busybox.net/")));
+        assert!(!t.lists(&link("https://www.busybox.net/about")));
+        assert!(t.lists(&link("https://busybox.net/downloads/binaries")));
+    }
+
+    #[test]
+    fn every_new_shared_host_is_named_in_the_policy() {
+        let shared = policy(include_str!("../../../../../policy/shared_hosts.txt"));
+        for host in [
+            "web.archive.org",
+            "gitee.com",
+            "ntfy.sh",
+            "bore.pub",
+            "gofile.io",
+            "pixeldrain.com",
+            "sendspace.com",
+            "webhook.site",
+            "limewire.com",
+            "docsend.com",
+            "hf-mirror.com",
+            "raw.githack.com",
+            "busybox.net",
+            "live.sysinternals.com",
+            "genspark.ai",
+            "pages.cs.wisc.edu",
+        ] {
+            let t = Threats::new(host, "", "", "", &shared);
+            assert!(!t.lists(&link(&format!("https://{host}/"))), "{host}");
+        }
     }
 
     #[test]
