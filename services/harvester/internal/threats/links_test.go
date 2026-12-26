@@ -16,6 +16,8 @@ type linkCase struct {
 	Raw  string  `json:"raw"`
 	Link *string `json:"link"`
 	Host *string `json:"host"`
+	// Repo is the key of the GitHub repo that the link names, or null.
+	Repo *string `json:"repo"`
 }
 
 // linkCases is fixtures/links.json, which the gate's own tests read too (link.rs): for every link that is not null,
@@ -47,6 +49,49 @@ func TestCleanLinkMatchesTheFixture(t *testing.T) {
 		}
 		if !ok || link != *tc.Link || host != *tc.Host {
 			t.Errorf("CleanLink(%q) = %q, %q, %v; want %q, %q", tc.Raw, link, host, ok, *tc.Link, *tc.Host)
+		}
+	}
+}
+
+// RepoKey is the key that the gate writes for the same link (link.rs checks parse_link(link).key against the same file).
+func TestRepoKeyMatchesTheFixture(t *testing.T) {
+	github := 0
+	for _, tc := range linkCases(t) {
+		key, ok := threats.RepoKey(tc.Raw)
+		if tc.Repo == nil {
+			if ok || key != "" {
+				t.Errorf("RepoKey(%q) = %q, %v; want none", tc.Raw, key, ok)
+			}
+			continue
+		}
+		github++
+		if !ok || key != *tc.Repo {
+			t.Errorf("RepoKey(%q) = %q, %v; want %q", tc.Raw, key, ok, *tc.Repo)
+		}
+	}
+	if github < 15 {
+		t.Errorf("only %d repos in the fixture", github)
+	}
+}
+
+// A repo needs a link that CleanLink reads, so a key never comes out of an address that the gate would read differently.
+func TestRepoKeyNeedsAReadableLink(t *testing.T) {
+	for _, raw := range []string{"http://github.com/o/r", "https://github.com\\@evil.example/o/r", "github.com/o/r", "https://evil.example/https://github.com/o/r", ""} {
+		if key, ok := threats.RepoKey(raw); ok {
+			t.Errorf("RepoKey(%q) = %q", raw, key)
+		}
+	}
+}
+
+func TestAskableKey(t *testing.T) {
+	for key, want := range map[string]bool{
+		"github.com/o/r": true, "github.com/a-b/c_d.e": true, "github.com/Owner/repo": false, "github.com/-a/r": false,
+		"github.com/a_b/r": false, "github.com/o/.": false, "github.com/o/..": false, "github.com/o": false, "github.com/o/r/x": false,
+		"gitlab.com/o/r": false, "github.com/" + strings.Repeat("a", 39) + "/r": true, "github.com/" + strings.Repeat("a", 40) + "/r": false,
+		"github.com/o/" + strings.Repeat("r", 100): true, "github.com/o/" + strings.Repeat("r", 101): false, "": false,
+	} {
+		if got := threats.AskableKey(key); got != want {
+			t.Errorf("AskableKey(%q) = %v, want %v", key, got, want)
 		}
 	}
 }

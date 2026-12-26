@@ -4,9 +4,11 @@ build:
 	cd services/engine && cargo build --release --locked
 	cd services/harvester && CGO_ENABLED=0 go build -trimpath -o ../../bin/ ./cmd/...
 
+# The gate is built first: a test of the collect command gives the real gate the folder that it wrote.
 test:
 	cd services/engine && cargo test --locked
-	cd services/harvester && go test -race ./...
+	cd services/engine && cargo build --locked -p similaire-gate
+	cd services/harvester && SIMILAIRE_GATE=$(CURDIR)/services/engine/target/debug/similaire-gate go test -race ./...
 
 lint:
 	cd services/engine && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
