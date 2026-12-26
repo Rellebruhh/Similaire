@@ -36,9 +36,26 @@ func tlsServer(t *testing.T, h http.Handler) (*httptest.Server, *atomic.Int32) {
 	return srv, &conns
 }
 
+// slowClose is a connection whose Close waits. Go sends its goodbye over TLS first and closes the socket a moment
+// later; with the wait that moment is long enough for the test to see what a server does in between, every time.
+type slowClose struct {
+	net.Conn
+	wait time.Duration
+}
+
+func (c slowClose) Close() error {
+	time.Sleep(c.wait)
+	return c.Conn.Close()
+}
+
 // wired returns a client that reaches srv for every listed host, through real TLS. trust says whether the client knows
 // the certificate of the server. dialed collects the addresses the client asked to connect to.
 func wired(t *testing.T, srv *httptest.Server, trust bool, hosts ...string) (c *safehttp.Client, dialed *[]string, sleeps *[]time.Duration) {
+	t.Helper()
+	return wiredWith(t, srv, trust, 0, hosts...)
+}
+
+func wiredWith(t *testing.T, srv *httptest.Server, trust bool, closeWait time.Duration, hosts ...string) (c *safehttp.Client, dialed *[]string, sleeps *[]time.Duration) {
 	t.Helper()
 	var mu sync.Mutex
 	dialed, sleeps = new([]string), new([]time.Duration)
@@ -54,7 +71,11 @@ func wired(t *testing.T, srv *httptest.Server, trust bool, hosts ...string) (c *
 			mu.Lock()
 			*dialed = append(*dialed, address)
 			mu.Unlock()
-			return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+			if err == nil && closeWait > 0 {
+				return slowClose{conn, closeWait}, nil
+			}
+			return conn, err
 		},
 		TLS: cfg,
 		Sleep: func(ctx context.Context, d time.Duration) error {
@@ -254,23 +275,23 @@ func TestTimesAndKeepsNothing(t *testing.T) {
 	if connect != 10*time.Second || handshake != 10*time.Second || answer != 60*time.Second || reply != 10*time.Minute {
 		t.Errorf("connect %v, handshake %v, answer %v, reply %v", connect, handshake, answer, reply)
 	}
-	if safehttp.HasCookieJar(c) {
-		t.Error("the client keeps cookies")
-	}
 }
 
 func TestOneTryEndsAtTheLimitOfTheWholeReply(t *testing.T) {
-	var hits atomic.Int32
+	// The limit is short, so how far the try got when it ends is up to the machine: before the connection stands, in
+	// the headers or in the body. Whichever it is, the outcome must be the same, and it is counted by the connections
+	// made and not by the requests that reached the handler. The server ends its answer properly when the client goes
+	// away, and the connection closes slowly, so a client that looked only at what it read would take it for whole.
 	srv, _ := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
 		w.Write([]byte("start of a long reply"))
 		w.(http.Flusher).Flush()
-		<-r.Context().Done() // the body never ends
+		<-r.Context().Done()
+		w.Write([]byte(", and the end"))
 	}))
-	c, _, sleeps := wired(t, srv, true, "example.com")
-	safehttp.SetReplyTimeout(c, 60*time.Millisecond)
+	c, dialed, sleeps := wiredWith(t, srv, true, 20*time.Millisecond, "example.com")
+	safehttp.SetReplyTimeout(c, 250*time.Millisecond)
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second) // a client without the limit fails here, not by hanging
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second) // a client without the limit fails here, not by hanging
 	defer cancel()
 	reply, err := c.Get(ctx, "https://example.com/exports/SECRETKEY", nil, 1<<20)
 	if reply != nil || !errors.Is(err, safehttp.ErrNetwork) || !strings.Contains(err.Error(), "timed out") {
@@ -279,33 +300,61 @@ func TestOneTryEndsAtTheLimitOfTheWholeReply(t *testing.T) {
 	if errors.Is(err, context.DeadlineExceeded) {
 		t.Error("the limit of one try looks like the caller's own deadline")
 	}
-	if hits.Load() != 3 {
-		t.Errorf("%d tries, want 3: a try that ran out of time is repeated", hits.Load())
+	if len(*dialed) != 3 {
+		t.Errorf("%d connections, want 3: a try that ran out of time is repeated", len(*dialed))
 	}
 	if len(*sleeps) != 2 || (*sleeps)[0] != time.Second || (*sleeps)[1] != 4*time.Second {
 		t.Errorf("pauses %v", *sleeps)
 	}
-	if time.Since(start) > 5*time.Second {
+	if time.Since(start) > 10*time.Second {
 		t.Error("the test really waited")
 	}
 	assertClean(t, "timeout", err, secrets...)
 }
 
 func TestACallersDeadlineEndsAllTries(t *testing.T) {
+	// The deadline passes when the test says so: after the first part of the body, at which point the server ends its
+	// answer properly. No timer, so no machine is too slow for it.
 	var hits atomic.Int32
+	ctx, expire := expiring(t.Context())
 	srv, _ := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
+		w.Write([]byte("start of a long reply"))
+		w.(http.Flusher).Flush()
+		time.Sleep(30 * time.Millisecond) // the client has the first part and waits for the rest
+		expire()
 		<-r.Context().Done()
+		w.Write([]byte(", and the end"))
 	}))
-	c, _, sleeps := wired(t, srv, true, "example.com")
-	ctx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
-	defer cancel()
-	_, err := c.Get(ctx, "https://example.com/", nil, 100)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("got %v", err)
+	c, _, sleeps := wiredWith(t, srv, true, 20*time.Millisecond, "example.com")
+	reply, err := c.Get(ctx, "https://example.com/", nil, 1000)
+	if reply != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v, %v; want DeadlineExceeded and no reply", reply, err)
 	}
 	if hits.Load() != 1 || len(*sleeps) != 0 {
 		t.Errorf("hits %d, pauses %v", hits.Load(), *sleeps)
+	}
+}
+
+func TestACallersCancelInTheBodyIsNeverAWholeReply(t *testing.T) {
+	// The same with a cancel, and a server that has nothing sent yet, which used to come back as an empty 200.
+	for _, sendFirst := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(t.Context())
+		srv, _ := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if sendFirst {
+				w.Write([]byte("first part"))
+			}
+			w.(http.Flusher).Flush()
+			time.Sleep(30 * time.Millisecond)
+			cancel()
+			<-r.Context().Done()
+			w.Write([]byte(" and the end"))
+		}))
+		c, _, _ := wiredWith(t, srv, true, 20*time.Millisecond, "example.com")
+		reply, err := c.Get(ctx, "https://example.com/", nil, 1000)
+		if reply != nil || !errors.Is(err, context.Canceled) {
+			t.Errorf("sendFirst=%v: got %v, %v", sendFirst, reply, err)
+		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package safehttp_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -143,4 +144,20 @@ func holds(v reflect.Value, secret string, seen map[uintptr]bool, depth int) boo
 		}
 	}
 	return false
+}
+
+// expiring returns a context that reports context.DeadlineExceeded once expire is called. The deadline passes when the
+// test says so, and not when a timer does.
+func expiring(parent context.Context) (context.Context, func()) {
+	inner, cancel := context.WithCancel(parent)
+	return deadline{inner}, cancel
+}
+
+type deadline struct{ context.Context }
+
+func (d deadline) Err() error {
+	if d.Context.Err() != nil {
+		return context.DeadlineExceeded
+	}
+	return nil
 }

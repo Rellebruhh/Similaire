@@ -736,12 +736,12 @@ func TestACancelledContextSendsNothing(t *testing.T) {
 
 func TestACallersDeadlineIsNotRetried(t *testing.T) {
 	var n counter
+	ctx, expire := expiring(t.Context())
 	c, clock := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		n.hit()
+		expire() // the deadline passes while the server is busy
 		<-r.Context().Done()
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
 	_, err := c.Get(ctx, base+"/", nil, 100)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("got %v", err)

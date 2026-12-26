@@ -44,7 +44,6 @@ type Client struct {
 	dialer       *net.Dialer
 	dialRaw      func(ctx context.Context, network, address string) (net.Conn, error)
 	transport    *http.Transport
-	http         *http.Client
 	replyTimeout time.Duration
 	now          func() time.Time
 	sleep        func(ctx context.Context, d time.Duration) error
@@ -54,6 +53,9 @@ type Client struct {
 type Reply struct {
 	Body   []byte
 	Header http.Header
+	// URL is the address the body came from, after the redirects on the same host. A launch site may send a deleted
+	// page to its home page, and this is how a caller sees it. It can hold a secret, such as a key in the path: never print it.
+	URL string
 }
 
 // New makes a client that reaches hosts, compared in lower case and exactly, so a host never covers its subdomains.
@@ -79,11 +81,8 @@ func New(hosts []string) *Client {
 		IdleConnTimeout:        90 * time.Second,
 		// Compression stays on: Go then unpacks gzip itself, and the size limit counts what comes out.
 	}
-	c.http = &http.Client{
-		Transport: c.transport,
-		// Redirects are followed by hand, where each one can be checked and no error holds an address. No cookie jar.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	// There is no http.Client: it reads Location itself and follows it, and it fails before this package sees an
+	// address it can not read. Redirects are followed by hand, where each one is checked, and there are no cookies.
 	return c
 }
 
@@ -168,7 +167,7 @@ func (c *Client) do(ctx context.Context, method, raw string, header map[string]s
 		if err := ctx.Err(); err != nil {
 			return nil, ctxError(host, err)
 		}
-		if err := c.Sleep(ctx, wait); err != nil {
+		if err := c.Sleep(ctx, min(wait, maxWait)); err != nil {
 			if cerr := ctx.Err(); cerr != nil {
 				return nil, ctxError(host, cerr)
 			}
@@ -263,13 +262,14 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, h http.
 		}
 		switch {
 		case code >= 200 && code < 300:
-			return c.read(ctx, tctx, host, resp, maxBytes)
+			return c.read(ctx, tctx, host, cur, resp, maxBytes)
 		default:
 			resp.Body.Close()
-			res := result{err: newStatusError(host, code), wait: -1}
+			d, asked := retryAfter(resp.Header.Get("Retry-After"), c.Now())
+			res := result{err: newStatusError(host, code, d), wait: -1}
 			if code == http.StatusTooManyRequests || code >= 500 && code < 600 {
 				res.retry = true
-				if d, ok := retryAfter(resp.Header.Get("Retry-After"), c.Now()); ok {
+				if asked {
 					res.wait = d
 				}
 			}
@@ -300,7 +300,7 @@ func (c *Client) send(ctx context.Context, method string, u *url.URL, h http.Hea
 		return nil, ErrBadRequest
 	}
 	req.Header = h.Clone()
-	return c.http.Do(req)
+	return c.transport.RoundTrip(req)
 }
 
 // follow checks the address a redirect points to, relative to the one it came from.
@@ -322,26 +322,36 @@ func follow(cur *url.URL, location string) (*url.URL, error) {
 	return next, nil
 }
 
-// read takes the body of a 2xx answer, within the size limit and the time of the try. A body that ends early is an
-// error and never a smaller answer.
-func (c *Client) read(ctx, tctx context.Context, host string, resp *http.Response, maxBytes int64) result {
+// read takes the body of a 2xx answer, within the size limit and the time of the try. A reply is whole only when its
+// end is marked: a Content-Length that was met, chunks that ended, or a gzip stream that ended. A body that ends early,
+// or that has no marked end, is an error and never a smaller answer.
+func (c *Client) read(ctx, tctx context.Context, host string, cur *url.URL, resp *http.Response, maxBytes int64) result {
 	defer resp.Body.Close()
 	// ContentLength is -1 when Go unpacked the body, so this only ever sees the real size of a plain body.
 	if resp.ContentLength > maxBytes {
 		return result{err: refuse(host, ErrTooLarge, "")}
+	}
+	if resp.ContentLength < 0 && !resp.Uncompressed && len(resp.TransferEncoding) == 0 {
+		// The reply ends where the connection ends, and a connection that breaks looks the same.
+		return result{err: refuse(host, ErrNetwork, "the reply does not say where it ends"), retry: true, wait: -1}
 	}
 	limit := maxBytes
 	if limit < math.MaxInt64 {
 		limit++ // one more byte than allowed tells a body of exactly the limit from one that is over it
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if err == nil {
+		// When the time is up in the middle of a body, Go closes the connection a moment later, and a server that ends
+		// its answer when the client goes can get the end in first. What was read then looks whole, and is not.
+		err = tctx.Err()
+	}
 	if err != nil {
 		return c.fail(ctx, tctx, host, err)
 	}
 	if int64(len(b)) > maxBytes {
 		return result{err: refuse(host, ErrTooLarge, "")}
 	}
-	return result{reply: &Reply{Body: b, Header: resp.Header.Clone()}}
+	return result{reply: &Reply{Body: b, Header: resp.Header.Clone(), URL: cur.String()}}
 }
 
 // fail turns an error of net/http, which may hold the whole address, into one that holds only the host. What it keeps
@@ -375,8 +385,8 @@ func (c *Client) fail(ctx, tctx context.Context, host string, err error) result 
 	return result{err: refuse(host, ErrNetwork, detail), retry: true, wait: -1}
 }
 
-// retryAfter reads a Retry-After header, which is a number of seconds or an HTTP date. It never returns more than
-// maxWait, however much the server asks for.
+// retryAfter reads a Retry-After header, which is a number of seconds or an HTTP date, and says whether it held one.
+// What it returns is what the server asked for, not capped: the pause between tries is capped where it is made.
 func retryAfter(v string, now time.Time) (time.Duration, bool) {
 	v = strings.TrimSpace(v)
 	if v == "" {
@@ -385,12 +395,12 @@ func retryAfter(v string, now time.Time) (time.Duration, bool) {
 	n, err := strconv.ParseUint(v, 10, 64)
 	switch {
 	case err == nil:
-		return time.Duration(min(n, uint64(maxWait/time.Second))) * time.Second, true
+		return time.Duration(min(n, uint64(math.MaxInt64/int64(time.Second)))) * time.Second, true
 	case errors.Is(err, strconv.ErrRange):
-		return maxWait, true
+		return time.Duration(math.MaxInt64), true
 	}
 	if t, err := http.ParseTime(v); err == nil {
-		return min(max(t.Sub(now), 0), maxWait), true
+		return max(t.Sub(now), 0), true
 	}
 	return 0, false
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The errors of this package never hold the address, a header or a body, neither in their text nor in a field, and
@@ -32,6 +33,9 @@ var (
 type StatusError struct {
 	Host string
 	Code int
+	// RetryAfter is what the Retry-After header asked for, not capped, and 0 when there was none or it could not be
+	// read. GitHub sends it with a 403, which this client does not try again.
+	RetryAfter time.Duration
 }
 
 func (e StatusError) Error() string {
@@ -40,7 +44,9 @@ func (e StatusError) Error() string {
 
 func (e *StatusError) Unwrap() error { return *e }
 
-func newStatusError(host string, code int) error { return &StatusError{Host: host, Code: code} }
+func newStatusError(host string, code int, retryAfter time.Duration) error {
+	return &StatusError{Host: host, Code: code, RetryAfter: retryAfter}
+}
 
 // opError is every other error of this package.
 type opError struct {

@@ -26,8 +26,6 @@ func Limits(c *Client) (connect, handshake, answer, reply time.Duration) {
 
 func HasProxy(c *Client) bool { return c.transport.Proxy != nil }
 
-func HasCookieJar(c *Client) bool { return c.http.Jar != nil }
-
 func Public(s string) bool { return !refusedAddress(netip.MustParseAddr(s)) }
 
 // DialChecked is the dial function the transport uses: the listed-host check, then the connection.
