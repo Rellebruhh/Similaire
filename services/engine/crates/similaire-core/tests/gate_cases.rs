@@ -975,7 +975,7 @@ fn the_licence_comes_from_the_first_reviewed_store_that_names_an_open_one() {
         licence(&[brew.clone(), stranger.clone()]),
         (Value::Null, Value::Null)
     );
-    // The repo's own record still speaks, after the stores.
+    // The repo's own record comes before any store but the lead: what the repo itself says wins.
     let mut record = repo("good/app");
     record.license = Some("MIT".into());
     let mut brew_of_repo = listing("homebrew", "https://github.com/good/app");
@@ -984,7 +984,30 @@ fn the_licence_comes_from_the_first_reviewed_store_that_names_an_open_one() {
     flat_of_repo.source = "flathub".into();
     flat_of_repo.license = Some("GPL-3.0-only".into());
     assert_eq!(
-        entry_json(&e, &[brew_of_repo.clone(), flat_of_repo, record.clone()])["license"],
+        entry_json(
+            &e,
+            &[brew_of_repo.clone(), flat_of_repo.clone(), record.clone()]
+        )["license"],
+        "MIT"
+    );
+    // The lead's own licence still comes first.
+    let mut lead_names = brew_of_repo.clone();
+    lead_names.license = Some("Apache-2.0".into());
+    assert_eq!(
+        entry_json(&e, &[lead_names, flat_of_repo.clone(), record.clone()])["license"],
+        "Apache-2.0"
+    );
+    // A record that names none, or none that is open, leaves it to the first store.
+    let mut silent = record.clone();
+    silent.license = None;
+    assert_eq!(
+        entry_json(&e, &[brew_of_repo.clone(), flat_of_repo.clone(), silent])["license"],
+        "GPL-3.0-only"
+    );
+    let mut closed = record.clone();
+    closed.license = Some("Proprietary".into());
+    assert_eq!(
+        entry_json(&e, &[brew_of_repo.clone(), flat_of_repo, closed])["license"],
         "GPL-3.0-only"
     );
     let mut post_about_repo = listing("hackernews", "https://github.com/good/app");

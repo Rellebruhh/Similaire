@@ -610,9 +610,11 @@ fn build_entry(
             .and_then(|x| policy.open_license(x))
             .map(str::to_owned)
     };
-    // The lead's own licence, else the first speaker's (the order of trust) that names an open one: Homebrew leads for
-    // most apps and names none, and a reviewed store or the repo's own record often does.
-    let license = license_of(lead).or_else(|| speakers.iter().find_map(|l| license_of(l)));
+    // The lead's own licence, else what the repo itself says, else the first other speaker's (the order of trust) that
+    // names an open one: Homebrew leads for most apps and names none, and a reviewed store often does.
+    let license = license_of(lead)
+        .or_else(|| record.and_then(|r| license_of(r)))
+        .or_else(|| speakers.iter().find_map(|l| license_of(l)));
 
     let topics = topics_of(lead, speakers);
     let max_tags = policy.limits.max_tags.min(SCHEMA_MAX_TAGS);
