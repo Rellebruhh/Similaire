@@ -2,9 +2,9 @@
 
 ## What a listing means
 
-Similaire lists software made by other people. An entry is published only after it passes the rules in `policy/`, and it is checked again every day. That catches known threats. It can't prove that an app is safe, so check anything before you install it.
+Similaire lists software made by other people. An entry is published only after it passes the rules in `policy/`, and it is compared with the threat lists again every day. That catches known threats. It can't prove that an app is safe, so check anything before you install it.
 
-The engine only reads public details from official APIs. It never downloads, runs or visits a listed app.
+The engine only reads what public indexes, APIs and launch sites say about an app. It never downloads, runs or visits a listed app.
 
 ## Report a dangerous or wrong listing
 
