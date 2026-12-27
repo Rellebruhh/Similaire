@@ -18,5 +18,5 @@
   "max_tagline_chars": 200,
   "max_tags": 20,
   "bought_stars": { "hours": 3, "owners": 4, "star_ratio": 0.015, "stars": 2 },
-  "skip_topics": ["awesome", "awesome-list", "tutorial", "course", "boilerplate", "template", "starter-kit", "dataset", "interview", "roadmap", "dotfiles"]
+  "skip_topics": ["awesome", "awesome-list", "tutorial", "course", "boilerplate", "template", "starter-kit", "dataset", "interview", "roadmap", "dotfiles", "jichang", "jichangtuijian"]
 }

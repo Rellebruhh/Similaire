@@ -997,6 +997,46 @@ fn the_licence_comes_from_the_first_reviewed_store_that_names_an_open_one() {
 }
 
 #[test]
+fn the_bait_of_the_first_full_run_holds_an_app() {
+    let e = env();
+    for phrase in [
+        "account checker",
+        "botnet tool",
+        "carding",
+        "cheat panel",
+        "dlc unlocker",
+        "free nitro",
+        "greenluma",
+        "hack tool",
+        "hvnc",
+        "nitro generator",
+        "otp bot",
+        "portable windows x64",
+        "pre-activated",
+        "pre-configured environment",
+        "premium unlocked",
+        "remote access trojan",
+        "roblox executor",
+        "script executor",
+        "setup guide for windows",
+        "sms bomber",
+        "stresser",
+        "trainer menu",
+        "triggerbot",
+        "undetected cheat",
+        "wifi hack",
+    ] {
+        let mut c = homepage();
+        c.tagline = Some(format!("A small app, {phrase}, for everyone"));
+        assert_eq!(
+            reasons(&e, &[c], &Known::default()),
+            set(&[Reason::LureText]),
+            "{phrase}"
+        );
+    }
+}
+
+#[test]
 fn categories_follow_topics_and_labels_then_keywords_then_uncategorized() {
     let e = env();
     let with = |name: &str, tagline: &str, topics: &[&str]| {

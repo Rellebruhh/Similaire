@@ -110,7 +110,7 @@ func TestLoadReadsTheRealPolicy(t *testing.T) {
 		MaxSourceLossRatio: 0.1, ForgetWaitingAfterDays: 21, PagesPerSitePerRun: 3000, PageIntervalSeconds: 1, MinutesPerSource: 75,
 		PageRefreshDays: 90, MaxNameChars: 80, MaxTaglineChars: 200, MaxTags: 20,
 		BoughtStars: BoughtStars{Hours: 3, Owners: 4, StarRatio: 0.015, Stars: 2},
-		SkipTopics:  []string{"awesome", "awesome-list", "tutorial", "course", "boilerplate", "template", "starter-kit", "dataset", "interview", "roadmap", "dotfiles"},
+		SkipTopics:  []string{"awesome", "awesome-list", "tutorial", "course", "boilerplate", "template", "starter-kit", "dataset", "interview", "roadmap", "dotfiles", "jichang", "jichangtuijian"},
 	}
 	if !reflect.DeepEqual(l, want) {
 		t.Errorf("limits:\n got %+v\nwant %+v", l, want)

@@ -591,6 +591,9 @@ mod tests {
             "live.sysinternals.com",
             "genspark.ai",
             "pages.cs.wisc.edu",
+            "blog.naver.com",
+            "example.com",
+            "gh-proxy.com",
         ] {
             let t = Threats::new(host, "", "", "", &shared);
             assert!(!t.lists(&link(&format!("https://{host}/"))), "{host}");

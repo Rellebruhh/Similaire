@@ -7,6 +7,7 @@ bitbucket.org
 codeberg.org
 docs.github.com
 framagit.org
+gh-proxy.com
 gist.github.com
 gitee.com
 github.com
@@ -29,6 +30,7 @@ appspot.com
 azurestaticapps.net
 azurewebsites.net
 base44.app
+blog.naver.com
 blogspot.com
 bolt.host
 bore.pub
@@ -41,6 +43,7 @@ codesandbox.io
 deno.dev
 dev.to
 docs.google.com
+example.com
 figma.com
 firebaseapp.com
 fly.dev

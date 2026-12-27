@@ -25,3 +25,12 @@ pastebin.com/
 discord.com/invite/
 discord.gg/
 t.me/
+
+# Pictures, videos and papers are not apps
+i.imgur.com/
+i.postimg.cc/
+imgur.com/a/
+papers.ssrn.com/
+youtu.be/
+youtube.com/watch
+zenodo.org/records/
