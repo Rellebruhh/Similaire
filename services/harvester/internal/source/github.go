@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -164,6 +165,8 @@ type ghError struct {
 	// Exact is true when the path is that alias and nothing below it: the error is about the repo itself, not about a
 	// field of it.
 	Exact bool
+	// Below is the rest of the path after the alias.
+	Below []any
 }
 
 var errorTypePattern = regexp.MustCompile(`^[A-Z][A-Z_]{0,39}$`)
@@ -184,7 +187,11 @@ func parseErrors(raw []json.RawMessage) []ghError {
 		if len(e.Path) > 0 {
 			alias, _ = e.Path[0].(string)
 		}
-		out = append(out, ghError{Type: e.Type, Alias: alias, Exact: alias != "" && len(e.Path) == 1})
+		var below []any
+		if len(e.Path) > 1 {
+			below = e.Path[1:]
+		}
+		out = append(out, ghError{Type: e.Type, Alias: alias, Exact: alias != "" && len(e.Path) == 1, Below: below})
 	}
 	return out
 }
@@ -275,6 +282,10 @@ func (g *ghClient) learn(data map[string]json.RawMessage) {
 // GitHubSearch finds repos by topic: one GraphQL query per topic, 100 repos a page, at most github_max_pages_per_topic
 // pages, repos with a topic of skip_topics left out and a repo that several topics find listed once. The search text
 // is sent as a variable.
+//
+// A repo that GitHub refuses to show us, as an organization with an IP allow list does, comes as a null node with an
+// error whose path is search, nodes, N. That node is left out and counts as an odd item. Every other error fails the
+// source.
 func GitHubSearch(token string, topics []string) Reader {
 	return func(ctx context.Context, c *safehttp.Client, s Source, l Limits, now time.Time) ([]Candidate, error) {
 		if token == "" {
@@ -304,9 +315,6 @@ func GitHubSearch(token string, topics []string) Reader {
 				if err != nil {
 					return nil, err
 				}
-				if len(errs) > 0 {
-					return nil, fmt.Errorf("github search: the answer has %d errors, the first of type %s", len(errs), errs[0].Type)
-				}
 				var found struct {
 					PageInfo struct {
 						HasNextPage bool    `json:"hasNextPage"`
@@ -314,7 +322,14 @@ func GitHubSearch(token string, topics []string) Reader {
 					} `json:"pageInfo"`
 					Nodes []json.RawMessage `json:"nodes"`
 				}
-				if json.Unmarshal(data["search"], &found) != nil || found.Nodes == nil {
+				readable := json.Unmarshal(data["search"], &found) == nil && found.Nodes != nil
+				// A repo that GitHub refuses to show us (an organization's IP allow list does that, also for public
+				// repos) is a null node with an error. It is left out like any other odd item, and nothing else is
+				// excused: every other error fails the source.
+				if len(errs) > 0 && !(readable && allAboutNullNodes(errs, found.Nodes)) {
+					return nil, fmt.Errorf("github search: the answer has %d errors, the first of type %s", len(errs), errs[0].Type)
+				}
+				if !readable {
 					return nil, errors.New("github search: the answer has no list of repos")
 				}
 				records, n := decodeEach[ghRecord](found.Nodes)
@@ -342,6 +357,23 @@ func GitHubSearch(token string, topics []string) Reader {
 		}
 		return out, nil
 	}
+}
+
+// allAboutNullNodes is true when every error has the path search, nodes, N and node N of the list is null.
+func allAboutNullNodes(errs []ghError, nodes []json.RawMessage) bool {
+	for _, e := range errs {
+		if e.Alias != "search" || len(e.Below) != 2 || e.Below[0] != "nodes" {
+			return false
+		}
+		n, ok := e.Below[1].(float64) // how a JSON number reads into any
+		if !ok || n < 0 || n >= float64(len(nodes)) || n != math.Trunc(n) {
+			return false
+		}
+		if !bytes.Equal(bytes.TrimSpace(nodes[int(n)]), []byte("null")) {
+			return false
+		}
+	}
+	return true
 }
 
 func skipped(r ghRecord, skip map[string]bool) bool {

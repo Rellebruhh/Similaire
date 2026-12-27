@@ -1267,6 +1267,158 @@ func TestLookupSplitsInTheMiddleOfALongLookup(t *testing.T) {
 
 // ---- fix round 1 ----
 
+// refusedPage is a page of a search in which GitHub refused to show the nodes at `refused`: they are null, and each has
+// an error with the path search, nodes, N. `also` are errors that come with them.
+func refusedPage(good, refused []int, also ...map[string]any) ghAnswer {
+	size := len(good) + len(refused)
+	nodes := make([]any, size)
+	for _, n := range good {
+		nodes[n] = ghRepo(fmt.Sprintf("o/r%d", n))
+	}
+	errs := []any{}
+	for _, n := range refused {
+		nodes[n] = nil
+		errs = append(errs, map[string]any{"type": "FORBIDDEN", "message": "Could not resolve to a Repository, owner-secret " + testToken, "path": []any{"search", "nodes", n}})
+	}
+	for _, e := range also {
+		errs = append(errs, e)
+	}
+	a := searchPage(900, time.Time{}, "", nodes...)
+	a.body.(map[string]any)["errors"] = errs
+	return a
+}
+
+func indexes(from, to int) []int {
+	var out []int
+	for i := from; i < to; i++ {
+		out = append(out, i)
+	}
+	return out
+}
+
+func TestSearchOneRefusedNodeIsLeftOutAndNothingElse(t *testing.T) {
+	g := newGH(t, func(i int, r ghReq) ghAnswer {
+		return refusedPage(append(indexes(0, 7), indexes(8, 30)...), []int{7})
+	})
+	got, err := runSearch(t, g, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 29 {
+		t.Errorf("%d candidates, want the 29 that were shown", len(got))
+	}
+	for _, c := range got {
+		if c.Name == "r7" || c.RepoURL == nil || strings.HasSuffix(*c.RepoURL, "/r7") {
+			t.Errorf("the refused repo is in: %+v", c)
+		}
+	}
+	if g.count() != 1 {
+		t.Errorf("%d requests", g.count())
+	}
+}
+
+func TestSearchTwoErrorsAboutOneNodeLeaveOutOneNode(t *testing.T) {
+	g := newGH(t, func(i int, r ghReq) ghAnswer {
+		again := map[string]any{"type": "FORBIDDEN", "path": []any{"search", "nodes", 3}}
+		return refusedPage(append(indexes(0, 3), indexes(4, 40)...), []int{3}, again)
+	})
+	if got, err := runSearch(t, g, "a"); err != nil || len(got) != 39 {
+		t.Errorf("%d candidates, %v", len(got), err)
+	}
+}
+
+func TestSearchRefusedNodesCountAsOddItems(t *testing.T) {
+	// 10 of 100 is what the source may lose, 11 is too many.
+	for refused, fails := range map[int]bool{10: false, 11: true} {
+		g := newGH(t, func(i int, r ghReq) ghAnswer {
+			return refusedPage(indexes(refused, 100), indexes(0, refused))
+		})
+		got, err := runSearch(t, g, "a")
+		if fails != (err != nil) {
+			t.Errorf("%d refused: %d candidates, %v", refused, len(got), err)
+		}
+		if err != nil && !strings.Contains(err.Error(), "do not fit") {
+			t.Errorf("%d refused: the error is not about the odd items: %v", refused, err)
+		}
+	}
+	// A page where all are refused, as when the answer is one organization's repos.
+	g := newGH(t, func(i int, r ghReq) ghAnswer { return refusedPage(nil, indexes(0, 20)) })
+	_, err := runSearch(t, g, "a")
+	if err == nil || !strings.Contains(err.Error(), "do not fit") {
+		t.Errorf("all refused: %v", err)
+	}
+	// They add up over the pages, like the other odd items.
+	g = newGH(t, func(i int, r ghReq) ghAnswer {
+		a := refusedPage(indexes(30, 100), indexes(0, 30))
+		if i == 0 {
+			a.body.(map[string]any)["data"].(map[string]any)["search"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "next"}
+			return a
+		}
+		return searchPage(900, time.Time{}, "", ghRepo(fmt.Sprintf("o/second%d", i)))
+	})
+	if _, err := runSearch(t, g, "a"); err == nil {
+		t.Error("the refused nodes of the first page were forgotten")
+	}
+}
+
+func TestSearchAnErrorThatIsNotAboutANullNodeFailsTheSource(t *testing.T) {
+	weird := func(path ...any) map[string]any {
+		e := map[string]any{"type": "FORBIDDEN", "message": "boom " + testToken}
+		if path != nil {
+			e["path"] = path
+		}
+		return e
+	}
+	cases := map[string]ghAnswer{
+		"no path":                 refusedPage(indexes(0, 30), nil, weird()),
+		"no path next to a null":  refusedPage(indexes(1, 30), []int{0}, weird()),
+		"a node that is not null": refusedPage(indexes(0, 30), nil, weird("search", "nodes", 4)),
+		"a node out of the list":  refusedPage(indexes(0, 30), nil, weird("search", "nodes", 30)),
+		"a negative node":         refusedPage(indexes(1, 30), []int{0}, weird("search", "nodes", -1)),
+		"a node with a fraction":  refusedPage(indexes(1, 30), []int{0}, weird("search", "nodes", 0.5)),
+		"a huge node":             refusedPage(indexes(1, 30), []int{0}, weird("search", "nodes", 1e300)),
+		"a node that is a string": refusedPage(indexes(1, 30), []int{0}, weird("search", "nodes", "0")),
+		"a field of a null node":  refusedPage(indexes(1, 30), []int{0}, weird("search", "nodes", 0, "owner")),
+		"the list itself":         refusedPage(indexes(1, 30), []int{0}, weird("search", "nodes")),
+		"the search itself":       refusedPage(indexes(1, 30), []int{0}, weird("search")),
+		"edges":                   refusedPage(indexes(1, 30), []int{0}, weird("search", "edges", 0)),
+		"another alias":           refusedPage(indexes(1, 30), []int{0}, weird("repository", "nodes", 0)),
+		"the rate limit":          refusedPage(indexes(1, 30), []int{0}, weird("rateLimit", "cost")),
+		"the path of a number":    refusedPage(indexes(1, 30), []int{0}, weird(0, "nodes", 0)),
+	}
+	for name, answer := range cases {
+		g := newGH(t, func(i int, r ghReq) ghAnswer { return answer })
+		got, err := runSearch(t, g, "a")
+		if err == nil {
+			t.Errorf("%s: no error, %d candidates", name, len(got))
+			continue
+		}
+		if strings.Contains(err.Error(), testToken) || strings.Contains(err.Error(), "boom") || strings.Contains(err.Error(), "owner-secret") {
+			t.Errorf("%s: the error shows what the server wrote: %v", name, err)
+		}
+		if got != nil {
+			t.Errorf("%s: candidates come back with an error", name)
+		}
+	}
+}
+
+func TestSearchRefusedNodesDoNotExcuseAnotherError(t *testing.T) {
+	g := newGH(t, func(i int, r ghReq) ghAnswer {
+		other := map[string]any{"type": "INTERNAL", "message": "boom"}
+		return refusedPage(indexes(1, 40), []int{0}, other)
+	})
+	if got, err := runSearch(t, g, "a"); err == nil {
+		t.Errorf("no error, %d candidates", len(got))
+	}
+	// An answer without data and an error with the path of a node is not a page.
+	g = newGH(t, func(i int, r ghReq) ghAnswer {
+		return ghAnswer{body: map[string]any{"data": nil, "errors": []any{map[string]any{"type": "FORBIDDEN", "path": []any{"search", "nodes", 0}}}}}
+	})
+	if got, err := runSearch(t, g, "a"); err == nil {
+		t.Errorf("no error, %d candidates", len(got))
+	}
+}
+
 func TestSearchOddRepoCountsOverAllPages(t *testing.T) {
 	nodes := func(from, n, odd int) []any {
 		var out []any

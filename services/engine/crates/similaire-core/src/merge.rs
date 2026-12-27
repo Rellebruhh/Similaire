@@ -526,6 +526,12 @@ fn last_look(
         if cx.policy.denies(key) {
             reasons.insert(Reason::Denied);
         }
+        // A file below the repo that the lists name makes the repo itself a listed place.
+        let listed = parse_link(&format!("https://{}", base_key(key)), &[])
+            .is_ok_and(|link| cx.threats.lists(&link));
+        if listed {
+            reasons.insert(Reason::ThreatListed);
+        }
         (reasons, BTreeSet::new())
     } else {
         let known = Known {
@@ -674,6 +680,8 @@ fn check_refreshed(
         .iter()
         .filter(|e| e.key.starts_with("github.com/"))
         .filter(|e| !looked_up.contains(base_key(&e.key)) && !threats.is_gone(&e.key))
+        // GitHub refused to show it: it can't be told apart from a repo we never asked for, so the app leaves instead.
+        .filter(|e| !threats.is_unread(&e.key))
         // A repo that a maintainer refuses needs no record: it leaves, or is held as denied.
         .filter(|e| !is_refused(&e.key, policy))
         .map(|e| &e.key)
@@ -1037,6 +1045,15 @@ pub fn build(
         big_change,
     } = run;
 
+    // GitHub refuses to show us these repos, so whatever its source says of them today counts for nothing: each is
+    // judged as if it had no record, which never clears anything.
+    let candidates: Vec<Candidate> = candidates
+        .into_iter()
+        .filter(|c| {
+            c.source != GITHUB_SOURCE
+                || !candidate_key(c, policy).is_some_and(|key| threats.is_unread(&key))
+        })
+        .collect();
     check_refreshed(&previous, &candidates, policy, &threats)?;
     // A page that a maintainer ignores counts for nothing, from here on: not as a listing, not as a lookup.
     let candidates: Vec<Candidate> = candidates

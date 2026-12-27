@@ -57,6 +57,7 @@ struct Lists<'a> {
     urls: &'a str,
     gone_keys: &'a str,
     gone_hosts: &'a str,
+    unread_keys: &'a str,
 }
 
 fn threats(policy: &Policy, lists: &Lists) -> Threats {
@@ -67,6 +68,7 @@ fn threats(policy: &Policy, lists: &Lists) -> Threats {
         lists.gone_hosts,
         policy,
     )
+    .with_unread(lists.unread_keys)
 }
 
 /// A listing from `source` of the app at `url`, old enough to publish.
@@ -942,6 +944,291 @@ fn an_unchecked_repo_stops_the_run() {
 fn another_hosts_repo_needs_no_lookup() {
     let previous = vec![stored_from("gitlab.com/o/r", "homebrew")];
     assert!(go_with(run(vec![], previous), &policy(), &Lists::default()).is_ok());
+}
+
+// --- repos that GitHub refuses to show us -----------------------------------------------------------------------------
+
+fn unread(keys: &str) -> Lists<'_> {
+    Lists {
+        unread_keys: keys,
+        ..Lists::default()
+    }
+}
+
+/// `n` stored repos that only the repo's own record lists, besides 20 stored apps that are named today.
+fn repos_and_fillers(n: usize) -> (Vec<Entry>, Vec<Candidate>, Vec<String>) {
+    let (mut previous, today) = fillers("homebrew", 70, 70);
+    let keys: Vec<String> = (0..n).map(|i| format!("github.com/o/r{i}")).collect();
+    previous.extend(keys.iter().map(|k| stored_from(k, "github")));
+    (previous, today, keys)
+}
+
+#[test]
+fn an_unread_stored_repo_does_not_stop_the_run() {
+    let p = policy();
+    let (mut previous, today) = fillers("homebrew", 20, 20);
+    previous.push(stored_from("github.com/o/r", "github"));
+    let r = || run(today.clone(), previous.clone());
+
+    // Without the line in unread_keys the run stops, as before.
+    let stop = go_with(r(), &p, &Lists::default()).unwrap_err();
+    assert_eq!(
+        stop,
+        Stop::NotRefreshed {
+            key: "github.com/o/r".into()
+        }
+    );
+    // Another repo's line does not help.
+    assert!(go_with(r(), &p, &unread("github.com/o/other")).is_err());
+
+    // With it, the app is not listed today, and nothing is said or remembered about it.
+    let out = go_with(r(), &p, &unread("github.com/o/r")).unwrap();
+    assert_eq!(out.entries.len(), 20);
+    assert!(!keys(&out).contains("github.com/o/r"));
+    assert!(out.held.is_empty());
+    assert!(out.delisted.is_empty());
+    assert_eq!(
+        out.left,
+        vec![similaire_core::Left {
+            key: "github.com/o/r".into(),
+            reasons: BTreeSet::new()
+        }]
+    );
+    // The line is read like the other lists: any case, and a product is covered through its repo.
+    assert!(go_with(r(), &p, &unread("# c\n  GitHub.com/O/R \n")).is_ok());
+    let mut products = previous.clone();
+    products.pop();
+    products.push(stored_from("github.com/o/r#tool", "github"));
+    assert!(go_with(run(today.clone(), products.clone()), &p, &Lists::default()).is_err());
+    assert!(go_with(run(today, products), &p, &unread("github.com/o/r")).is_ok());
+}
+
+#[test]
+fn an_unread_repo_counts_as_an_app_that_leaves() {
+    let p = policy();
+    // 20 of 100 is the limit, 21 is over it.
+    for (n, stops) in [(20, false), (21, true)] {
+        let (previous, today) = fillers("homebrew", 100 - n, 100 - n);
+        let mut previous = previous;
+        let names: Vec<String> = (0..n).map(|i| format!("github.com/o/r{i}")).collect();
+        previous.extend(names.iter().map(|k| stored_from(k, "github")));
+        let joined = names.join("\n");
+        let result = go_with(run(today, previous), &p, &unread(&joined));
+        match result {
+            Err(Stop::TooManyRemoved {
+                removed, previous, ..
+            }) => {
+                assert!(stops, "{n}");
+                assert_eq!((removed, previous), (n, 100));
+            }
+            Ok(out) => {
+                assert!(!stops, "{n}");
+                assert_eq!(out.left.len(), n);
+            }
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+    // Over the limit, more than half of the catalog.
+    let (previous, today, names) = repos_and_fillers(30);
+    let joined = names.join("\n");
+    assert!(matches!(
+        go_with(run(today, previous), &p, &unread(&joined)),
+        Err(Stop::TooManyRemoved { removed: 30, .. })
+    ));
+}
+
+#[test]
+fn an_unread_repo_that_a_source_names_is_held_as_unverified() {
+    let p = policy();
+    let (mut previous, mut today) = fillers("homebrew", 20, 20);
+    previous.push(stored_from("github.com/o/r", "homebrew"));
+    today.push(listing("homebrew", "https://github.com/o/r"));
+    let r = || run(today.clone(), previous.clone());
+    // Control: a day on which GitHub answers.
+    let mut with_record = today.clone();
+    with_record.push(lookup("o/r"));
+    let out = go_with(
+        run(with_record.clone(), previous.clone()),
+        &p,
+        &Lists::default(),
+    )
+    .unwrap();
+    assert!(keys(&out).contains("github.com/o/r"));
+
+    let lists = unread("github.com/o/r");
+    let out = go_with(r(), &p, &lists).unwrap();
+    assert!(!keys(&out).contains("github.com/o/r"));
+    assert_eq!(
+        names(held(&out, "github.com/o/r")),
+        [Reason::UnverifiedRepo]
+    );
+    assert!(out.delisted.is_empty());
+    // Today's record, if there is one, is not believed either: a lookup or a search result of the repo.
+    let mut with_found = today.clone();
+    with_found.push(record("o/r"));
+    for candidates in [with_record, with_found] {
+        let out = go_with(run(candidates, previous.clone()), &p, &lists).unwrap();
+        assert!(!keys(&out).contains("github.com/o/r"));
+        assert_eq!(
+            names(held(&out, "github.com/o/r")),
+            [Reason::UnverifiedRepo]
+        );
+        assert!(out.delisted.is_empty());
+        assert_eq!(out.left.len(), 1);
+    }
+}
+
+#[test]
+fn an_unread_repo_comes_back_when_github_answers_again() {
+    let p = policy();
+    let (mut previous, mut today) = fillers("homebrew", 20, 20);
+    let before = stored_from("github.com/o/r", "homebrew");
+    previous.push(before.clone());
+    today.push(listing("homebrew", "https://github.com/o/r"));
+    let day1 = go_with(
+        run(today.clone(), previous.clone()),
+        &p,
+        &unread("github.com/o/r"),
+    )
+    .unwrap();
+    assert!(!keys(&day1).contains("github.com/o/r"));
+
+    // The next day GitHub answers, and a source names it.
+    let mut again = today.clone();
+    again.push(lookup("o/r"));
+    let r = Run {
+        candidates: again,
+        previous: day1.entries.clone(),
+        waiting: day1.waiting.clone(),
+        ..Run::default()
+    };
+    let later = now() + SignedDuration::from_secs(DAY);
+    let day2 = build(r, &p, threats(&p, &Lists::default()), later).unwrap();
+    let back = entry(&day2, "github.com/o/r");
+    // A repo that was held for a day starts from the day it was held: not from its old first_seen_at.
+    assert_eq!(back.first_seen_at, now());
+    assert_ne!(back.first_seen_at, before.first_seen_at);
+    assert!(day2.delisted.is_empty());
+}
+
+#[test]
+fn a_stranger_cannot_take_an_old_name_through_a_repo_that_refuses_us() {
+    let p = policy();
+    let (mut previous, mut today) = fillers("homebrew", 20, 20);
+    previous.push(stored_from("github.com/x/y", "homebrew"));
+    today.push(listing("homebrew", "https://github.com/x/y"));
+    // The app was renamed, and a stranger registered the old name in an organization that refuses us.
+    let day1 = go_with(
+        run(today.clone(), previous.clone()),
+        &p,
+        &unread("github.com/x/y"),
+    )
+    .unwrap();
+    assert!(!keys(&day1).contains("github.com/x/y"));
+    assert!(day1.delisted.is_empty(), "nothing is remembered");
+
+    // GitHub answers again, with a repo created yesterday: it waits like any new one.
+    let later = now() + SignedDuration::from_secs(DAY);
+    let mut young = lookup("x/y");
+    young.created_at = Some(later - SignedDuration::from_secs(DAY));
+    let mut again = today.clone();
+    again.push(young);
+    let r = Run {
+        candidates: again,
+        previous: day1.entries.clone(),
+        waiting: day1.waiting.clone(),
+        ..Run::default()
+    };
+    let day2 = build(r, &p, threats(&p, &Lists::default()), later).unwrap();
+    assert!(!keys(&day2).contains("github.com/x/y"));
+    assert_eq!(names(held(&day2, "github.com/x/y")), [Reason::TooNew]);
+    assert!(day2.delisted.is_empty());
+}
+
+#[test]
+fn a_record_of_an_unread_repo_counts_for_nothing() {
+    let p = policy();
+    // The repo's own record lists it, and no other source does: it leaves, though today's record is there.
+    let (mut previous, today) = fillers("homebrew", 20, 20);
+    previous.push(stored_from("github.com/o/r", "github"));
+    let mut candidates = today;
+    candidates.push(lookup("o/r"));
+    let kept = go_with(
+        run(candidates.clone(), previous.clone()),
+        &p,
+        &Lists::default(),
+    )
+    .unwrap();
+    assert!(keys(&kept).contains("github.com/o/r"));
+    let out = go_with(run(candidates, previous), &p, &unread("github.com/o/r")).unwrap();
+    assert!(!keys(&out).contains("github.com/o/r"));
+    assert!(out.held.is_empty());
+    assert!(out.delisted.is_empty());
+}
+
+#[test]
+fn the_unread_file_never_makes_anything_better() {
+    let (previous, today) = fillers("homebrew", 20, 20);
+    let mut previous = previous;
+    previous.push(stored_from("github.com/o/r", "github"));
+    let mut today = today;
+    today.push(lookup("o/r"));
+    let denying = policy_from(SOURCES, "", "github.com/o/r");
+    let cases = [
+        (
+            "gone",
+            policy(),
+            Lists {
+                gone_keys: "github.com/o/r",
+                ..Lists::default()
+            },
+            Reason::Gone,
+        ),
+        ("denied", denying, Lists::default(), Reason::Denied),
+        (
+            "listed",
+            policy(),
+            Lists {
+                urls: "https://github.com/o/r/releases/download/v1/setup.exe",
+                ..Lists::default()
+            },
+            Reason::ThreatListed,
+        ),
+    ];
+    for (what, p, lists, reason) in cases {
+        for with_record in [true, false] {
+            let candidates: Vec<Candidate> = today
+                .iter()
+                .filter(|c| with_record || !c.lookup || c.source != "github")
+                .cloned()
+                .collect();
+            // A listed repo without a record still stops the run, unless it is unread.
+            let plain = go_with(run(candidates.clone(), previous.clone()), &p, &lists);
+            let lists = Lists {
+                unread_keys: "github.com/o/r",
+                ..lists
+            };
+            let out = go_with(run(candidates, previous.clone()), &p, &lists).unwrap();
+            assert_eq!(
+                out.delisted,
+                vec![delisted_line("github.com/o/r", reason, now())],
+                "{what} {with_record}"
+            );
+            if let Ok(plain) = plain {
+                assert_eq!(plain.delisted, out.delisted, "{what} {with_record}");
+                // The page it is listed under is the stored one, as the record is not believed.
+                let held = |o: &Outcome| -> Vec<_> {
+                    o.held
+                        .iter()
+                        .map(|h| (h.key.clone(), h.reasons.clone()))
+                        .collect()
+                };
+                assert_eq!(held(&plain), held(&out), "{what} {with_record}");
+            } else {
+                assert_eq!((what, with_record), ("listed", false));
+            }
+        }
+    }
 }
 
 // --- takedowns ------------------------------------------------------------------------------------------------------
