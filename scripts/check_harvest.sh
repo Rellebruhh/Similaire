@@ -11,7 +11,7 @@ bad=0
 # Three steps decide what a run starts from: the right branch, the last catalog with its takedowns, and the saved state.
 # No rule about their text can tell whether they still work after an edit (`|| true` is enough to break one), so they
 # are pinned. Whoever changes one tries the cases in docs/RUNBOOK.md ("Changing the workflow") and writes the new
-# checksum here, where a reviewer sees it. Comments don't count.
+# checksum here, where a reviewer sees it. Lines that are only a comment don't count.
 pinned() {
   local got
   got=$(awk -v first="      - name: $1" '
@@ -41,9 +41,12 @@ awk '
   }
   function fail_at(line, msg) { printf "ERROR: %s (step at line %d)\n", msg, line > "/dev/stderr"; bad = 1 }
   # only the clock and a maintainer start it: any other trigger would run it with the secret for somebody else
-  /^on:/ { in_on = 1; if ($0 !~ /^on: *$/) fail("the triggers must be written as a block") ; next }
+  /^on:/ { in_on = 1; triggers = 1; if ($0 !~ /^on: *$/) fail("the triggers must be written as a block") ; next }
   in_on && /^[a-z]/ { in_on = 0 }
   in_on && /^  [a-z_]+:/ && $1 != "schedule:" && $1 != "workflow_dispatch:" { fail("a trigger other than schedule and workflow_dispatch: " $1) }
+  # `shell: bash` runs a script with -e and pipefail, and the checks in the scripts rely on it
+  /^    shell: bash *$/ && !in_jobs { strict = 1; next }
+  /shell:/ && !/^ *#/ { fail("a shell other than the one for the whole file: bash, which stops at the first error") }
   /^jobs:/ { in_jobs = 1 }
   in_jobs && /^  [a-z-]+:/ { end_step(); step_kind = ""; job = $1; sub(/:$/, "", job); step = ""; sname = ""; in_run = 0; rel = 0; in_path = 0 }
   /^      - / {
@@ -121,6 +124,8 @@ awk '
     if (!publish_go || publish_cache != "false") miss("the publish job must set up Go with cache: false")
     if (publish_if !~ /^    if: github\.ref == .refs\/heads\/main. && \(github\.event_name == .schedule. \|\| inputs\.publish\) *$/) miss("the publish job must run only on main, by the clock or with the input publish")
     if (!attested) miss("the last catalog is not checked with gh attestation verify")
+    if (!triggers) miss("there is no line on: (without quotes), so the triggers can not be checked")
+    if (!strict) miss("defaults.run.shell must be bash, which stops a script at the first error")
     if (!main_from_ref) miss("the plan step must decide main from the ref (refs/heads/main)")
     exit bad
   }
