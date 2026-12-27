@@ -3,7 +3,7 @@ A catalog of almost every software that exists. This will help the users narrow 
 
 ## Status
 
-The engine is done: once a day it collects app listings, holds back anything risky and builds the catalog. The first catalog isn't published yet. The website and the MCP server are being built by contributors.
+The engine is done. Once a day it collects app listings, holds back anything risky and publishes a signed catalog: [the newest one](https://github.com/Rellebruhh/Similaire/releases/latest). The first, on 2026-12-27, had 57,020 apps. The website and the MCP server are being built by contributors.
 
 ## Layout
 
