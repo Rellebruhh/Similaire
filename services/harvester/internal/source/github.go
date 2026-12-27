@@ -53,13 +53,14 @@ fragment repoFields on Repository {
   owner { __typename ... on User { createdAt } ... on Organization { createdAt } }
 }`
 
-const ghSearchQuery = `query($q: String!, $after: String) {
+// ghNamesQuery asks for names only: a page of 100 with all fields takes about as long as GitHub allows.
+const ghNamesQuery = `query($q: String!, $after: String, $first: Int!) {
   rateLimit { cost remaining resetAt }
-  search(query: $q, type: REPOSITORY, first: 100, after: $after) {
+  search(query: $q, type: REPOSITORY, first: $first, after: $after) {
     pageInfo { hasNextPage endCursor }
-    nodes { ...repoFields }
+    nodes { ... on Repository { nameWithOwner } }
   }
-}` + ghRepoFields
+}`
 
 // ghRecord is a repo as GitHub describes it.
 type ghRecord struct {
@@ -279,101 +280,247 @@ func (g *ghClient) learn(data map[string]json.RawMessage) {
 	g.known, g.remaining, g.resetAt = true, *rl.Remaining, *reset
 }
 
-// GitHubSearch finds repos by topic: one GraphQL query per topic, 100 repos a page, at most github_max_pages_per_topic
-// pages, repos with a topic of skip_topics left out and a repo that several topics find listed once. The search text
-// is sent as a variable.
+// GitHubSearch finds repos by topic in two steps. First one GraphQL query per page asks for names only, 100 to a page, at
+// most github_max_pages_per_topic pages for each topic, topic after topic; a page of 100 with all fields takes about as
+// long as GitHub allows. The search text is sent as a variable. Then the details of all the different names come from
+// the code of GitHubLookup, 50 repos to a query, so that a repo with several topics is asked for once. Repos that are
+// gone, private, disabled or refused, and repos with a topic of skip_topics, are left out; a repo that has another name
+// now is listed under it.
+//
+// A page that GitHub does not answer in time (502, 503 or 504, or an answer without data) is asked again from the same
+// cursor with 50 names and then with 25. A topic for which 25 is too slow as well ends with the names it has and counts
+// as cut short. When more than max_source_loss_ratio of the topics are cut short, the source fails at once.
 //
 // A repo that GitHub refuses to show us, as an organization with an IP allow list does, comes as a null node with an
 // error whose path is search, nodes, N. That node is left out and counts as an odd item. Every other error fails the
 // source.
 func GitHubSearch(token string, topics []string) Reader {
 	return func(ctx context.Context, c *safehttp.Client, s Source, l Limits, now time.Time) ([]Candidate, error) {
-		if token == "" {
-			return nil, errors.New("github search: there is no token")
-		}
-		if len(topics) == 0 {
-			return nil, errors.New("github search: there are no topics")
-		}
-		address, err := firstURL(s)
-		if err != nil {
-			return nil, err
-		}
-		g := &ghClient{c: c, token: token, address: address}
-		pushed := now.UTC().AddDate(0, 0, -l.GitHubPushedWithinDays).Format("2006-01-02")
-		skip := make(map[string]bool, len(l.SkipTopics))
-		for _, t := range l.SkipTopics {
-			skip[strings.ToLower(t)] = true
-		}
-		seen := map[string]bool{}
-		var out []Candidate
-		odd, all := 0, 0
-		for _, topic := range topics {
-			query := fmt.Sprintf("topic:%s stars:>=%d fork:false archived:false pushed:>=%s sort:stars", topic, l.GitHubMinStars, pushed)
-			var after any
-			for page := 0; page < l.GitHubMaxPagesPerTopic; page++ {
-				data, errs, err := g.do(ctx, ghSearchQuery, map[string]any{"q": query, "after": after})
-				if err != nil {
-					return nil, err
-				}
-				var found struct {
-					PageInfo struct {
-						HasNextPage bool    `json:"hasNextPage"`
-						EndCursor   *string `json:"endCursor"`
-					} `json:"pageInfo"`
-					Nodes []json.RawMessage `json:"nodes"`
-				}
-				readable := json.Unmarshal(data["search"], &found) == nil && found.Nodes != nil
-				// A repo that GitHub refuses to show us (an organization's IP allow list does that, also for public
-				// repos) is a null node with an error. It is left out like any other odd item, and nothing else is
-				// excused: every other error fails the source.
-				if len(errs) > 0 && !(readable && allAboutNullNodes(errs, found.Nodes)) {
-					return nil, fmt.Errorf("github search: the answer has %d errors, the first of type %s", len(errs), errs[0].Type)
-				}
-				if !readable {
-					return nil, errors.New("github search: the answer has no list of repos")
-				}
-				records, n := decodeEach[ghRecord](found.Nodes)
-				odd, all = odd+n, all+len(found.Nodes)
-				for _, r := range records {
-					key := strings.ToLower(r.NameWithOwner)
-					if _, _, ok := r.split(); !ok || seen[key] || r.IsDisabled || r.IsPrivate || skipped(r, skip) {
-						continue
-					}
-					seen[key] = true
-					out = append(out, r.candidate(s.Name, false))
-				}
-				if !found.PageInfo.HasNextPage || found.PageInfo.EndCursor == nil || *found.PageInfo.EndCursor == "" {
-					break
-				}
-				after = *found.PageInfo.EndCursor
-			}
-		}
-		if err := tooOdd(odd, all, l); err != nil {
-			return nil, fmt.Errorf("github search: %w", err)
-		}
-		out = finish(out, now)
-		if len(out) == 0 {
-			return nil, errors.New("github search: no repo was found")
-		}
-		return out, nil
+		out, _, err := readGitHubSearch(ctx, c, token, topics, s, l, now)
+		return out, err
 	}
 }
 
-// allAboutNullNodes is true when every error has the path search, nodes, N and node N of the list is null.
-func allAboutNullNodes(errs []ghError, nodes []json.RawMessage) bool {
-	for _, e := range errs {
-		if e.Alias != "search" || len(e.Below) != 2 || e.Below[0] != "nodes" {
-			return false
+const (
+	// ghNamesPage is how many names a page asks for, and ghSmallestPage the least that is still asked.
+	ghNamesPage    = 100
+	ghSmallestPage = 25
+)
+
+// Why a repo or a topic is left out of the search. They are the keys of storeStats.Left, with leftOdd and leftSameRepo.
+const (
+	leftGone      = "gone"
+	leftRefused   = "refused by GitHub"
+	leftHidden    = "private or disabled"
+	leftSkipTopic = "topic of skip_topics"
+	leftCutShort  = "topics cut short"
+)
+
+// namesPage is one answer to the search for names.
+type namesPage struct {
+	names   []string // as found, empty strings for nodes that gave none
+	nodes   int
+	odd     int // nodes that are null or do not fit
+	refused int // of those, nodes that GitHub refused to show
+	next    string
+}
+
+// namesPage asks for `first` names after the cursor. slow says that the error means that GitHub gave up on the query.
+func (g *ghClient) namesPage(ctx context.Context, query string, after any, first int) (page namesPage, slow bool, err error) {
+	data, errs, err := g.do(ctx, ghNamesQuery, map[string]any{"q": query, "after": after, "first": first})
+	if err != nil {
+		return page, timedOut(err), err
+	}
+	if len(data) == 0 {
+		what := "the answer has no data"
+		if len(errs) > 0 {
+			what += ", the first error is of type " + errs[0].Type
 		}
-		n, ok := e.Below[1].(float64) // how a JSON number reads into any
-		if !ok || n < 0 || n >= float64(len(nodes)) || n != math.Trunc(n) {
-			return false
-		}
-		if !bytes.Equal(bytes.TrimSpace(nodes[int(n)]), []byte("null")) {
-			return false
+		return page, true, errors.New("github search: " + what)
+	}
+	var found struct {
+		PageInfo struct {
+			HasNextPage bool    `json:"hasNextPage"`
+			EndCursor   *string `json:"endCursor"`
+		} `json:"pageInfo"`
+		Nodes []json.RawMessage `json:"nodes"`
+	}
+	readable := json.Unmarshal(data["search"], &found) == nil && found.Nodes != nil
+	// A repo that GitHub refuses to show us is a null node with an error. It is left out like any other odd item, and
+	// nothing else is excused: every other error fails the source.
+	refused, ok := 0, true
+	if len(errs) > 0 {
+		refused, ok = 0, false
+		if readable {
+			refused, ok = nullNodes(errs, found.Nodes)
 		}
 	}
-	return true
+	if !ok {
+		return page, false, fmt.Errorf("github search: the answer has %d errors, the first of type %s", len(errs), errs[0].Type)
+	}
+	if !readable {
+		return page, false, errors.New("github search: the answer has no list of repos")
+	}
+	items, odd := decodeEach[struct {
+		NameWithOwner string `json:"nameWithOwner"`
+	}](found.Nodes)
+	page = namesPage{nodes: len(found.Nodes), odd: odd, refused: refused}
+	for _, it := range items {
+		page.names = append(page.names, it.NameWithOwner)
+	}
+	if found.PageInfo.HasNextPage && found.PageInfo.EndCursor != nil {
+		page.next = *found.PageInfo.EndCursor
+	}
+	return page, false, nil
+}
+
+// readGitHubSearch is GitHubSearch with the numbers of the run: Items is the number of different names that the search
+// found, and Left says how many of them are not in the answer, by the reason, and how many topics were cut short.
+func readGitHubSearch(ctx context.Context, c *safehttp.Client, token string, topics []string, s Source, l Limits, now time.Time) ([]Candidate, storeStats, error) {
+	var st storeStats
+	if token == "" {
+		return nil, st, errors.New("github search: there is no token")
+	}
+	if len(topics) == 0 {
+		return nil, st, errors.New("github search: there are no topics")
+	}
+	address, err := firstURL(s)
+	if err != nil {
+		return nil, st, err
+	}
+	g := &ghClient{c: c, token: token, address: address}
+	pushed := now.UTC().AddDate(0, 0, -l.GitHubPushedWithinDays).Format("2006-01-02")
+	skip := make(map[string]bool, len(l.SkipTopics))
+	for _, t := range l.SkipTopics {
+		skip[strings.ToLower(t)] = true
+	}
+
+	// First the names, topic after topic, without repeats and in the order in which they were found.
+	var names []string
+	seen := map[string]bool{}
+	odd, all, cut := 0, 0, 0
+	for _, topic := range topics {
+		query := fmt.Sprintf("topic:%s stars:>=%d fork:false archived:false pushed:>=%s sort:stars", topic, l.GitHubMinStars, pushed)
+		var after any
+		// At most this many names, and, for pages that come back short, at most as many pages as a topic of pages of the
+		// smallest size would need.
+		limit, maxPages := l.GitHubMaxPagesPerTopic*ghNamesPage, l.GitHubMaxPagesPerTopic*(ghNamesPage/ghSmallestPage)
+		for got, pages := 0, 0; got < limit && pages < maxPages; pages++ {
+			var page *namesPage
+			asked := 0
+			for size := ghNamesPage; size >= ghSmallestPage; size /= 2 {
+				first := min(size, limit-got)
+				if first == asked {
+					continue
+				}
+				asked = first
+				p, slow, err := g.namesPage(ctx, query, after, first)
+				if err == nil {
+					page = &p
+					break
+				}
+				if !slow {
+					return nil, st, err
+				}
+			}
+			if page == nil {
+				// Even the smallest page was too much for GitHub: the topic ends with the names it has.
+				cut++
+				st.leave(leftCutShort)
+				if float64(cut) > l.MaxSourceLossRatio*float64(len(topics)) {
+					return nil, st, fmt.Errorf("github search: %d of %d topics were too slow for GitHub, which is more than the %g that is allowed", cut, len(topics), l.MaxSourceLossRatio)
+				}
+				break
+			}
+			got += page.nodes
+			odd, all = odd+page.odd, all+page.nodes
+			for i := 0; i < page.refused; i++ {
+				st.leave(leftRefused)
+			}
+			for _, n := range page.names {
+				key := strings.ToLower(n)
+				if _, _, ok := (ghRecord{NameWithOwner: n}).split(); !ok {
+					st.leave(leftOdd)
+				} else if !seen[key] {
+					seen[key] = true
+					names = append(names, n)
+				}
+			}
+			if page.next == "" || page.nodes == 0 {
+				break
+			}
+			after = page.next
+		}
+	}
+	if err := tooOdd(odd, all, l); err != nil {
+		return nil, st, fmt.Errorf("github search: %w", err)
+	}
+	st.Items = len(names)
+
+	// Then their details, 50 to a query, from the code of the lookup.
+	var asked []lookupKey
+	for _, n := range names {
+		k := "github.com/" + n
+		if m := keyPattern.FindStringSubmatch(k); m != nil && m[2] != "." && m[2] != ".." {
+			asked = append(asked, lookupKey{k, m[1], m[2]})
+		} else {
+			st.leave(leftOdd)
+		}
+	}
+	listed := map[string]bool{}
+	var out []Candidate
+	for from := 0; from < len(asked); from += ghChunk {
+		chunk := asked[from:min(from+ghChunk, len(asked))]
+		results, err := g.lookupChunk(ctx, chunk, len(asked))
+		if err != nil {
+			return nil, st, fmt.Errorf("github search: %w", err)
+		}
+		// A repo that answers FORBIDDEN is not in the results at all.
+		for i := len(results); i < len(chunk); i++ {
+			st.leave(leftRefused)
+		}
+		for _, r := range results {
+			switch {
+			case r.record == nil && r.hidden:
+				st.leave(leftHidden)
+			case r.record == nil:
+				st.leave(leftGone)
+			case skipped(*r.record, skip):
+				st.leave(leftSkipTopic)
+			case listed[strings.ToLower(r.record.NameWithOwner)]:
+				st.leave(leftSameRepo)
+			default:
+				listed[strings.ToLower(r.record.NameWithOwner)] = true
+				out = append(out, r.record.candidate(s.Name, false))
+			}
+		}
+	}
+	out = finish(out, now)
+	st.Out = len(out)
+	if len(out) == 0 {
+		return nil, st, errors.New("github search: no repo was found")
+	}
+	return out, st, nil
+}
+
+// nullNodes says how many different nodes the errors are about, and whether every error has the path search, nodes, N
+// with node N of the list null.
+func nullNodes(errs []ghError, nodes []json.RawMessage) (count int, ok bool) {
+	about := map[int]bool{}
+	for _, e := range errs {
+		if e.Alias != "search" || len(e.Below) != 2 || e.Below[0] != "nodes" {
+			return 0, false
+		}
+		n, isNumber := e.Below[1].(float64) // how a JSON number reads into any
+		if !isNumber || n < 0 || n >= float64(len(nodes)) || n != math.Trunc(n) {
+			return 0, false
+		}
+		if !bytes.Equal(bytes.TrimSpace(nodes[int(n)]), []byte("null")) {
+			return 0, false
+		}
+		about[int(n)] = true
+	}
+	return len(about), true
 }
 
 func skipped(r ghRecord, skip map[string]bool) bool {
@@ -464,6 +611,8 @@ type lookupResult struct {
 	gone      bool
 	renamedTo string
 	record    *ghRecord
+	// hidden is true for a repo that is private or disabled, which is a kind of gone.
+	hidden bool
 }
 
 // lookupChunk asks for the repos of chunk, in halves when GitHub is too slow for all of them. total is the number of
@@ -598,7 +747,7 @@ func (g *ghClient) queryChunk(ctx context.Context, chunk []lookupKey, total int)
 		}
 		switch {
 		case rec.IsDisabled || rec.IsPrivate:
-			out = append(out, lookupResult{key: k, gone: true})
+			out = append(out, lookupResult{key: k, gone: true, hidden: true})
 		case !strings.EqualFold(owner, k.owner) || !strings.EqualFold(name, k.name):
 			out = append(out, lookupResult{key: k, gone: true, renamedTo: "https://github.com/" + rec.NameWithOwner, record: &rec})
 		default:

@@ -85,6 +85,31 @@ func (g *gh) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// names are the requests of the search for names, details those for the repos' fields.
+func (g *gh) names() []ghReq {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []ghReq
+	for _, r := range g.reqs {
+		if _, ok := r.Variables["q"]; ok {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (g *gh) details() []ghReq {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []ghReq
+	for _, r := range g.reqs {
+		if _, ok := r.Variables["q"]; !ok {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func (g *gh) count() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -136,6 +161,76 @@ func searchPage(remaining int, reset time.Time, next string, nodes ...any) ghAns
 	}}}
 }
 
+// newSearchGH answers the two steps of the search from the answer that the old one-step search would have given: the
+// search for names gets the names of the nodes of `answer`, and the details of a repo are the node that has its name.
+// i counts the requests for names, with those that are asked again.
+func newSearchGH(t *testing.T, answer func(i int, r ghReq) ghAnswer) *gh {
+	t.Helper()
+	known := map[string]any{}
+	names := 0
+	limit := limitData(900, time.Time{}) // what the last page of names said, for the details
+	return newGH(t, func(_ int, r ghReq) ghAnswer {
+		if _, details := r.Variables["o0"]; details {
+			data := map[string]any{"rateLimit": limit}
+			var errs []any
+			for i := 0; ; i++ {
+				owner, ok := r.Variables[fmt.Sprintf("o%d", i)].(string)
+				if !ok {
+					break
+				}
+				alias := fmt.Sprintf("r%d", i)
+				name, _ := r.Variables[fmt.Sprintf("n%d", i)].(string)
+				if node, ok := known[strings.ToLower(owner+"/"+name)]; ok {
+					data[alias] = node
+				} else {
+					data[alias] = nil
+					errs = append(errs, map[string]any{"type": "NOT_FOUND", "message": "gone", "path": []any{alias}})
+				}
+			}
+			body := map[string]any{"data": data}
+			if errs != nil {
+				body["errors"] = errs
+			}
+			return ghAnswer{body: body}
+		}
+		a := answer(names, r)
+		names++
+		body, ok := a.body.(map[string]any)
+		if !ok {
+			return a
+		}
+		data, ok := body["data"].(map[string]any)
+		if !ok {
+			return a
+		}
+		search, ok := data["search"].(map[string]any)
+		if !ok {
+			return a
+		}
+		if l, ok := data["rateLimit"]; ok {
+			limit, _ = l.(map[string]any)
+		}
+		nodes := []any{}
+		for _, n := range search["nodes"].([]any) {
+			m, isMap := n.(map[string]any)
+			if name, has := m["nameWithOwner"].(string); isMap && has {
+				if _, seen := known[strings.ToLower(name)]; !seen {
+					known[strings.ToLower(name)] = n
+				}
+				nodes = append(nodes, map[string]any{"nameWithOwner": name})
+			} else {
+				nodes = append(nodes, n)
+			}
+		}
+		out := map[string]any{}
+		for k, v := range body {
+			out[k] = v
+		}
+		out["data"] = map[string]any{"rateLimit": data["rateLimit"], "search": map[string]any{"pageInfo": search["pageInfo"], "nodes": nodes}}
+		return ghAnswer{status: a.status, header: a.header, body: out}
+	})
+}
+
 func runSearch(t *testing.T, g *gh, topics ...string) ([]Candidate, error) {
 	t.Helper()
 	_, l := realPolicy(t)
@@ -143,19 +238,19 @@ func runSearch(t *testing.T, g *gh, topics ...string) ([]Candidate, error) {
 }
 
 func TestSearchOneQueryPerTopicWithVariables(t *testing.T) {
-	g := newGH(t, func(i int, r ghReq) ghAnswer {
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		return searchPage(900, time.Time{}, "", ghRepo(fmt.Sprintf("o/repo%d", i)))
 	})
 	got, err := runSearch(t, g, "chatbot", `evil") { x } #`)
 	if err != nil || len(got) != 2 {
 		t.Fatalf("%v %d", err, len(got))
 	}
-	if len(g.reqs) != 2 {
-		t.Fatalf("%d requests", len(g.reqs))
+	if len(g.names()) != 2 || len(g.details()) != 1 {
+		t.Fatalf("%d requests for names and %d for details, want 2 and 1", len(g.names()), len(g.details()))
 	}
 	// 365 days before 2026-12-25
 	for i, topic := range []string{"chatbot", `evil") { x } #`} {
-		r := g.reqs[i]
+		r := g.names()[i]
 		want := "topic:" + topic + " stars:>=50 fork:false archived:false pushed:>=2025-12-25 sort:stars"
 		if r.Variables["q"] != want {
 			t.Errorf("q = %q, want %q", r.Variables["q"], want)
@@ -163,8 +258,11 @@ func TestSearchOneQueryPerTopicWithVariables(t *testing.T) {
 		if strings.Contains(r.Query, "chatbot") || strings.Contains(r.Query, "evil") || strings.Contains(r.Query, "stars") {
 			t.Errorf("the query text holds data: %s", r.Query)
 		}
-		if !strings.Contains(r.Query, "first: 100") {
-			t.Errorf("100 per page: %s", r.Query)
+		if r.Variables["first"] != float64(100) || !strings.Contains(r.Query, "first: $first") {
+			t.Errorf("100 per page, as a variable: %v %s", r.Variables["first"], r.Query)
+		}
+		if strings.Contains(r.Query, "stargazerCount") || strings.Contains(r.Query, "description") || !strings.Contains(r.Query, "nameWithOwner") {
+			t.Errorf("the search asks for names only: %s", r.Query)
 		}
 		if _, ok := r.Variables["after"]; ok && r.Variables["after"] != nil {
 			t.Errorf("the first page has a cursor: %v", r.Variables["after"])
@@ -173,43 +271,64 @@ func TestSearchOneQueryPerTopicWithVariables(t *testing.T) {
 	wellFormed(t, got, g.clock.Now())
 }
 
+// reposOf are n repos for the page i, none of them found on another page.
+func reposOf(i, n int) []any {
+	var out []any
+	for k := 0; k < n; k++ {
+		out = append(out, ghRepo(fmt.Sprintf("o/p%dr%d", i, k)))
+	}
+	return out
+}
+
 func TestSearchFollowsPagesUpToTheLimit(t *testing.T) {
-	g := newGH(t, func(i int, r ghReq) ghAnswer {
-		return searchPage(900, time.Time{}, "cursor"+strconv.Itoa(i), ghRepo(fmt.Sprintf("o/repo%d", i)))
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
+		return searchPage(900, time.Time{}, "cursor"+strconv.Itoa(i), reposOf(i, 100)...)
 	})
 	got, err := runSearch(t, g, "a", "b")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(g.reqs) != 10 || len(got) != 10 {
-		t.Fatalf("%d requests, %d candidates: github_max_pages_per_topic is 5", len(g.reqs), len(got))
+	// github_max_pages_per_topic is 5: 500 names a topic. The details are asked 50 to a query.
+	if len(g.names()) != 10 || len(got) != 1000 || len(g.details()) != 20 {
+		t.Fatalf("%d requests for names, %d for details, %d candidates", len(g.names()), len(g.details()), len(got))
 	}
-	for i, r := range g.reqs {
+	for i, r := range g.names() {
 		wantAfter := any(nil)
 		if i%5 != 0 {
 			wantAfter = "cursor" + strconv.Itoa(i-1)
 		}
-		if r.Variables["after"] != wantAfter {
-			t.Errorf("request %d: after = %v, want %v", i, r.Variables["after"], wantAfter)
+		if r.Variables["after"] != wantAfter || r.Variables["first"] != float64(100) {
+			t.Errorf("request %d: after = %v, first = %v, want %v and 100", i, r.Variables["after"], r.Variables["first"], wantAfter)
 		}
 	}
 }
 
+func TestSearchPagesThatComeBackShortAreLimitedToo(t *testing.T) {
+	// A server that gives one name to a page and always has a next one: 5 pages of 100 would be 20 pages of 25.
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
+		return searchPage(900, time.Time{}, "cursor"+strconv.Itoa(i), reposOf(i, 1)...)
+	})
+	got, err := runSearch(t, g, "a")
+	if err != nil || len(g.names()) != 20 || len(got) != 20 {
+		t.Errorf("%v: %d requests for names, %d candidates", err, len(g.names()), len(got))
+	}
+}
+
 func TestSearchStopsWhenThereIsNoNextPage(t *testing.T) {
-	g := newGH(t, func(i int, r ghReq) ghAnswer {
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		if i == 0 {
 			return searchPage(900, time.Time{}, "c1", ghRepo("o/one"))
 		}
 		return searchPage(900, time.Time{}, "", ghRepo("o/two"))
 	})
 	got, err := runSearch(t, g, "a")
-	if err != nil || len(got) != 2 || g.count() != 2 {
-		t.Errorf("%v %d %d", err, len(got), g.count())
+	if err != nil || len(got) != 2 || len(g.names()) != 2 || len(g.details()) != 1 {
+		t.Errorf("%v %d %d %d", err, len(got), len(g.names()), len(g.details()))
 	}
 }
 
 func TestSearchSkipsTopicsAndRepeats(t *testing.T) {
-	g := newGH(t, func(i int, r ghReq) ghAnswer {
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		return searchPage(900, time.Time{}, "",
 			ghRepo("o/keep", withTopics("cli")),
 			ghRepo("o/list", withTopics("cli", "awesome-list")),
@@ -239,7 +358,7 @@ func TestSearchRealAnswer(t *testing.T) {
 	var page map[string]any
 	_ = json.Unmarshal(b, &page)
 	// the recording says there is a next page: it is the only one we have, so the second request ends the topic
-	g := newGH(t, func(i int, r ghReq) ghAnswer {
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		if i == 0 {
 			return ghAnswer{body: page}
 		}
@@ -265,7 +384,7 @@ func TestSearchRealAnswer(t *testing.T) {
 }
 
 func TestRepoRecordFields(t *testing.T) {
-	g := newGH(t, func(i int, r ghReq) ghAnswer {
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		return searchPage(900, time.Time{}, "",
 			ghRepo("Owner/Name", with("homepageUrl", "www.example.org/app"), with("licenseInfo", map[string]any{"spdxId": "NOASSERTION"}), with("description", "")),
 			ghRepo("o/none", with("licenseInfo", map[string]any{"spdxId": "NONE"}), with("homepageUrl", "http://old.example.org/")),
@@ -297,12 +416,12 @@ func TestRepoRecordFields(t *testing.T) {
 }
 
 func TestSearchOneOddRepoDoesNotFailTheSource(t *testing.T) {
-	g := newGH(t, func(i int, r ghReq) ghAnswer {
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		var nodes []any
 		for n := 0; n < 30; n++ {
 			nodes = append(nodes, ghRepo(fmt.Sprintf("o/r%d", n)))
 		}
-		nodes = append(nodes, ghRepo("o/odd", with("stargazerCount", "many")), map[string]any{}, nil)
+		nodes = append(nodes, map[string]any{}, nil)
 		return searchPage(900, time.Time{}, "", nodes...)
 	})
 	got, err := runSearch(t, g, "a")
@@ -311,12 +430,23 @@ func TestSearchOneOddRepoDoesNotFailTheSource(t *testing.T) {
 	}
 }
 
+// The details come through the code of the lookup, which never reads half an answer: a repo whose record does not fit
+// fails the source, like in a lookup.
+func TestSearchARecordThatDoesNotFitFailsTheSource(t *testing.T) {
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
+		return searchPage(900, time.Time{}, "", ghRepo("o/fine"), ghRepo("o/odd", with("stargazerCount", "many")))
+	})
+	if got, err := runSearch(t, g, "a"); err == nil {
+		t.Errorf("no error, %d candidates", len(got))
+	}
+}
+
 func TestSearchFindingNothingIsAnError(t *testing.T) {
-	g := newGH(t, func(i int, r ghReq) ghAnswer { return searchPage(900, time.Time{}, "") })
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer { return searchPage(900, time.Time{}, "") })
 	if _, err := runSearch(t, g, "a", "b"); err == nil {
 		t.Error("no error")
 	}
-	g = newGH(t, func(i int, r ghReq) ghAnswer {
+	g = newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		if i == 0 {
 			return searchPage(900, time.Time{}, "")
 		}
@@ -351,7 +481,7 @@ func errAnswer(typ, message string, path ...string) ghAnswer {
 
 func TestSearchOtherErrorsFailTheSource(t *testing.T) {
 	for _, typ := range []string{"INTERNAL", "SERVICE_UNAVAILABLE", "FORBIDDEN", "", "weird type with spaces " + testToken} {
-		g := newGH(t, func(i int, r ghReq) ghAnswer {
+		g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
 			a := searchPage(900, time.Time{}, "", ghRepo("o/r"))
 			a.body.(map[string]any)["errors"] = []any{map[string]any{"type": typ, "message": "boom " + testToken}}
 			return a
@@ -371,7 +501,7 @@ func TestSearchOtherErrorsFailTheSource(t *testing.T) {
 }
 
 func TestSearchWaitsAfterRateLimitedAndAsksAgain(t *testing.T) {
-	g := newGH(t, func(i int, r ghReq) ghAnswer {
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		if i < 2 {
 			return errAnswer("RATE_LIMITED", "API rate limit exceeded")
 		}
@@ -387,7 +517,7 @@ func TestSearchWaitsAfterRateLimitedAndAsksAgain(t *testing.T) {
 }
 
 func TestSearchWaitsForRetryAfterOfA403(t *testing.T) {
-	g := newGH(t, func(i int, r ghReq) ghAnswer {
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		if i == 0 {
 			return ghAnswer{status: 403, header: map[string]string{"Retry-After": "7"}, body: map[string]any{"message": "secondary rate limit " + testToken}}
 		}
@@ -407,7 +537,7 @@ func TestRateLimitedFiveTimesAtMost(t *testing.T) {
 		"error type": errAnswer("RATE_LIMITED", "slow down "+testToken),
 		"403":        {status: 403, header: map[string]string{"Retry-After": "3"}},
 	} {
-		g := newGH(t, func(i int, r ghReq) ghAnswer { return answer })
+		g := newSearchGH(t, func(i int, r ghReq) ghAnswer { return answer })
 		_, err := runSearch(t, g, "a")
 		if err == nil {
 			t.Fatalf("%s: no error", name)
@@ -425,7 +555,7 @@ func TestRateLimitedFiveTimesAtMost(t *testing.T) {
 }
 
 func TestA403WithoutRetryAfterIsAnError(t *testing.T) {
-	g := newGH(t, func(i int, r ghReq) ghAnswer { return ghAnswer{status: 403} })
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer { return ghAnswer{status: 403} })
 	_, err := runSearch(t, g, "a")
 	var se *safehttp.StatusError
 	if !errors.As(err, &se) || se.Code != 403 || g.count() != 1 || len(g.clock.Slept()) != 0 {
@@ -434,7 +564,7 @@ func TestA403WithoutRetryAfterIsAnError(t *testing.T) {
 }
 
 func TestRetryAfterIsCapped(t *testing.T) {
-	g := newGH(t, func(i int, r ghReq) ghAnswer {
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		if i == 0 {
 			return ghAnswer{status: 403, header: map[string]string{"Retry-After": "999999999"}}
 		}
@@ -450,7 +580,7 @@ func TestRetryAfterIsCapped(t *testing.T) {
 
 func TestWaitsForTheRateLimit(t *testing.T) {
 	var reset time.Time
-	g := newGH(t, func(i int, r ghReq) ghAnswer {
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		switch i {
 		case 0:
 			return searchPage(49, reset, "next", ghRepo("o/one"))
@@ -471,9 +601,11 @@ func TestWaitsForTheRateLimit(t *testing.T) {
 	}
 }
 
-func TestDoesNotWaitWith50PointsOrAfterTheLastRequest(t *testing.T) {
+// The details are asked after the names, so the last page of names is not the last request any more: with 3 points
+// left the job waits for the reset before them, but not between the pages while there are 50.
+func TestDoesNotWaitWith50PointsAndWaitsBeforeTheDetails(t *testing.T) {
 	var reset time.Time
-	g := newGH(t, func(i int, r ghReq) ghAnswer {
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		if i == 0 {
 			return searchPage(50, reset, "next", ghRepo("o/one"))
 		}
@@ -483,19 +615,22 @@ func TestDoesNotWaitWith50PointsOrAfterTheLastRequest(t *testing.T) {
 	if _, err := runSearch(t, g, "a"); err != nil {
 		t.Fatal(err)
 	}
-	if slept := g.clock.Slept(); len(slept) != 0 {
+	if slept := g.clock.Slept(); len(slept) != 1 || slept[0] < 59*time.Minute {
 		t.Errorf("slept %v", slept)
+	}
+	if len(g.names()) != 2 || len(g.details()) != 1 {
+		t.Errorf("%d %d requests", len(g.names()), len(g.details()))
 	}
 }
 
 func TestDoesNotWaitForAResetThatHasPassed(t *testing.T) {
-	g := newGH(t, nil)
-	g.answer = func(i int, r ghReq) ghAnswer {
+	var g *gh
+	g = newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		if i == 0 {
 			return searchPage(0, g.clock.Now().Add(-time.Hour), "next", ghRepo("o/one"))
 		}
 		return searchPage(900, time.Time{}, "", ghRepo("o/two"))
-	}
+	})
 	if _, err := runSearch(t, g, "a"); err != nil || len(g.clock.Slept()) != 0 {
 		t.Errorf("%v %v", err, g.clock.Slept())
 	}
@@ -503,7 +638,7 @@ func TestDoesNotWaitForAResetThatHasPassed(t *testing.T) {
 
 func TestTheWaitForTheResetIsCapped(t *testing.T) {
 	var reset time.Time
-	g := newGH(t, func(i int, r ghReq) ghAnswer {
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		if i == 0 {
 			return searchPage(0, reset, "next", ghRepo("o/one"))
 		}
@@ -965,7 +1100,7 @@ func TestTheTokenIsNeverInAnError(t *testing.T) {
 		}
 	}
 	// a token that is not a header value stops before anything is sent, and the error does not show it
-	g := newGH(t, (&lookupServer{}).answer)
+	g := newSearchGH(t, (&lookupServer{}).answer)
 	bad := "bad\ntoken-" + testToken
 	_, _, _, err := GitHubLookup(t.Context(), g.c, bad, []string{"github.com/o/a"})
 	if err == nil || strings.Contains(err.Error(), "token-") {
@@ -974,7 +1109,7 @@ func TestTheTokenIsNeverInAnError(t *testing.T) {
 }
 
 func TestLookupFlagIsSetOnlyByLookup(t *testing.T) {
-	g := newGH(t, func(i int, r ghReq) ghAnswer { return searchPage(900, time.Time{}, "", ghRepo("o/r")) })
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer { return searchPage(900, time.Time{}, "", ghRepo("o/r")) })
 	got, _ := runSearch(t, g, "a")
 	if got[0].Lookup {
 		t.Error("a search result is marked as a lookup")
@@ -983,7 +1118,7 @@ func TestLookupFlagIsSetOnlyByLookup(t *testing.T) {
 
 func githubExample(t *testing.T) Candidate {
 	t.Helper()
-	g := newGH(t, func(i int, r ghReq) ghAnswer { return searchPage(900, time.Time{}, "", ghRepo("o/example")) })
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer { return searchPage(900, time.Time{}, "", ghRepo("o/example")) })
 	got, err := runSearch(t, g, "a")
 	if err != nil {
 		t.Fatal(err)
@@ -1297,7 +1432,7 @@ func indexes(from, to int) []int {
 }
 
 func TestSearchOneRefusedNodeIsLeftOutAndNothingElse(t *testing.T) {
-	g := newGH(t, func(i int, r ghReq) ghAnswer {
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		return refusedPage(append(indexes(0, 7), indexes(8, 30)...), []int{7})
 	})
 	got, err := runSearch(t, g, "a")
@@ -1312,13 +1447,13 @@ func TestSearchOneRefusedNodeIsLeftOutAndNothingElse(t *testing.T) {
 			t.Errorf("the refused repo is in: %+v", c)
 		}
 	}
-	if g.count() != 1 {
-		t.Errorf("%d requests", g.count())
+	if len(g.names()) != 1 {
+		t.Errorf("%d requests for names", len(g.names()))
 	}
 }
 
 func TestSearchTwoErrorsAboutOneNodeLeaveOutOneNode(t *testing.T) {
-	g := newGH(t, func(i int, r ghReq) ghAnswer {
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		again := map[string]any{"type": "FORBIDDEN", "path": []any{"search", "nodes", 3}}
 		return refusedPage(append(indexes(0, 3), indexes(4, 40)...), []int{3}, again)
 	})
@@ -1330,7 +1465,7 @@ func TestSearchTwoErrorsAboutOneNodeLeaveOutOneNode(t *testing.T) {
 func TestSearchRefusedNodesCountAsOddItems(t *testing.T) {
 	// 10 of 100 is what the source may lose, 11 is too many.
 	for refused, fails := range map[int]bool{10: false, 11: true} {
-		g := newGH(t, func(i int, r ghReq) ghAnswer {
+		g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
 			return refusedPage(indexes(refused, 100), indexes(0, refused))
 		})
 		got, err := runSearch(t, g, "a")
@@ -1342,13 +1477,13 @@ func TestSearchRefusedNodesCountAsOddItems(t *testing.T) {
 		}
 	}
 	// A page where all are refused, as when the answer is one organization's repos.
-	g := newGH(t, func(i int, r ghReq) ghAnswer { return refusedPage(nil, indexes(0, 20)) })
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer { return refusedPage(nil, indexes(0, 20)) })
 	_, err := runSearch(t, g, "a")
 	if err == nil || !strings.Contains(err.Error(), "do not fit") {
 		t.Errorf("all refused: %v", err)
 	}
 	// They add up over the pages, like the other odd items.
-	g = newGH(t, func(i int, r ghReq) ghAnswer {
+	g = newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		a := refusedPage(indexes(30, 100), indexes(0, 30))
 		if i == 0 {
 			a.body.(map[string]any)["data"].(map[string]any)["search"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "next"}
@@ -1387,7 +1522,7 @@ func TestSearchAnErrorThatIsNotAboutANullNodeFailsTheSource(t *testing.T) {
 		"the path of a number":    refusedPage(indexes(1, 30), []int{0}, weird(0, "nodes", 0)),
 	}
 	for name, answer := range cases {
-		g := newGH(t, func(i int, r ghReq) ghAnswer { return answer })
+		g := newSearchGH(t, func(i int, r ghReq) ghAnswer { return answer })
 		got, err := runSearch(t, g, "a")
 		if err == nil {
 			t.Errorf("%s: no error, %d candidates", name, len(got))
@@ -1403,7 +1538,7 @@ func TestSearchAnErrorThatIsNotAboutANullNodeFailsTheSource(t *testing.T) {
 }
 
 func TestSearchRefusedNodesDoNotExcuseAnotherError(t *testing.T) {
-	g := newGH(t, func(i int, r ghReq) ghAnswer {
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		other := map[string]any{"type": "INTERNAL", "message": "boom"}
 		return refusedPage(indexes(1, 40), []int{0}, other)
 	})
@@ -1411,7 +1546,7 @@ func TestSearchRefusedNodesDoNotExcuseAnotherError(t *testing.T) {
 		t.Errorf("no error, %d candidates", len(got))
 	}
 	// An answer without data and an error with the path of a node is not a page.
-	g = newGH(t, func(i int, r ghReq) ghAnswer {
+	g = newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		return ghAnswer{body: map[string]any{"data": nil, "errors": []any{map[string]any{"type": "FORBIDDEN", "path": []any{"search", "nodes", 0}}}}}
 	})
 	if got, err := runSearch(t, g, "a"); err == nil {
@@ -1425,14 +1560,15 @@ func TestSearchOddRepoCountsOverAllPages(t *testing.T) {
 		for i := 0; i < n; i++ {
 			r := ghRepo(fmt.Sprintf("o/r%d", from+i))
 			if i < odd {
-				r["stargazerCount"] = "many"
+				out = append(out, nil)
+				continue
 			}
 			out = append(out, r)
 		}
 		return out
 	}
 	// 100 good repos, then a last page of 3 with one odd: fine for the source
-	g := newGH(t, func(i int, r ghReq) ghAnswer {
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		if i == 0 {
 			return searchPage(900, time.Time{}, "next", nodes(0, 100, 0)...)
 		}
@@ -1442,7 +1578,7 @@ func TestSearchOddRepoCountsOverAllPages(t *testing.T) {
 		t.Errorf("%d candidates, %v", len(got), err)
 	}
 	// 30 odd repos on the first page and none on the second are 15 percent of the source
-	g = newGH(t, func(i int, r ghReq) ghAnswer {
+	g = newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		if i == 0 {
 			return searchPage(900, time.Time{}, "next", nodes(0, 100, 30)...)
 		}
@@ -1452,7 +1588,7 @@ func TestSearchOddRepoCountsOverAllPages(t *testing.T) {
 		t.Error("the odd repos of the first page were forgotten")
 	}
 	// the same over topics: the odd repos of the first topic count too
-	g = newGH(t, func(i int, r ghReq) ghAnswer {
+	g = newSearchGH(t, func(i int, r ghReq) ghAnswer {
 		if i == 0 {
 			return searchPage(900, time.Time{}, "", nodes(0, 100, 30)...)
 		}
@@ -1481,7 +1617,7 @@ func checkFitted(t *testing.T, c Candidate) {
 }
 
 func TestSearchResultPassesThroughFit(t *testing.T) {
-	g := newGH(t, func(i int, r ghReq) ghAnswer { return searchPage(900, time.Time{}, "", oddRecord("o/odd")) })
+	g := newSearchGH(t, func(i int, r ghReq) ghAnswer { return searchPage(900, time.Time{}, "", oddRecord("o/odd")) })
 	got, err := runSearch(t, g, "a")
 	if err != nil || len(got) != 1 {
 		t.Fatalf("%v %d", err, len(got))
@@ -1545,5 +1681,334 @@ func TestLookupNotFoundIsGoneOnlyForTheRepoItself(t *testing.T) {
 	g := newGH(t, answerWith(nil, notFound("r0")))
 	if _, gone, _, err := runLookup(t, g, "github.com/o/a"); err != nil || !reflect.DeepEqual(gone, []string{"github.com/o/a"}) {
 		t.Errorf("%v %v", gone, err)
+	}
+}
+
+// --- the search in two steps ------------------------------------------------------------------------------------------
+
+// searchServer is GitHub for the search in two steps. topics has the names that a topic finds, in order, and lookup
+// answers for the details. slow, when it is not nil, says for a page (topic, where it starts and how many names it
+// asks for) that GitHub does not answer in time.
+type searchServer struct {
+	topics map[string][]string
+	lookup *lookupServer
+	slow   func(topic string, from, first int) *ghAnswer
+}
+
+// newSearchServer makes every name a repo of its own unless the lookup says otherwise.
+func newSearchServer(topics map[string][]string) *searchServer {
+	s := &searchServer{topics: topics, lookup: &lookupServer{repos: map[string]any{}}}
+	for _, names := range topics {
+		for _, n := range names {
+			s.lookup.repos[strings.ToLower(n)] = ghRepo(n)
+		}
+	}
+	return s
+}
+
+func topicOf(r ghReq) string {
+	q, _ := r.Variables["q"].(string)
+	f := strings.Fields(strings.TrimPrefix(q, "topic:"))
+	if len(f) == 0 {
+		return ""
+	}
+	return f[0]
+}
+
+func (s *searchServer) answer(i int, r ghReq) ghAnswer {
+	if _, ok := r.Variables["q"]; !ok {
+		return s.lookup.answer(i, r)
+	}
+	topic := topicOf(r)
+	first := int(r.Variables["first"].(float64))
+	from := 0
+	if after, ok := r.Variables["after"].(string); ok {
+		from, _ = strconv.Atoi(strings.TrimPrefix(after, "c"))
+	}
+	if s.slow != nil {
+		if a := s.slow(topic, from, first); a != nil {
+			return *a
+		}
+	}
+	names := s.topics[topic]
+	to := min(from+first, len(names))
+	var nodes []any
+	for _, n := range names[min(from, to):to] {
+		nodes = append(nodes, map[string]any{"nameWithOwner": n})
+	}
+	next := ""
+	if to < len(names) {
+		next = "c" + strconv.Itoa(to)
+	}
+	return searchPage(900, time.Time{}, next, nodes...)
+}
+
+func readSearch(t *testing.T, g *gh, topics ...string) ([]Candidate, storeStats, error) {
+	t.Helper()
+	_, l := realPolicy(t)
+	return readGitHubSearch(t.Context(), g.c, testToken, topics, sourceNamed(t, "github"), l, g.clock.Now())
+}
+
+func numbered(prefix string, n int) []string {
+	var out []string
+	for i := 0; i < n; i++ {
+		out = append(out, fmt.Sprintf("o/%s%03d", prefix, i))
+	}
+	return out
+}
+
+func repoNames(list []Candidate) []string {
+	var out []string
+	for _, c := range list {
+		out = append(out, strings.TrimPrefix(*c.RepoURL, "https://github.com/"))
+	}
+	return out
+}
+
+func above(n int, how ghAnswer) func(topic string, from, first int) *ghAnswer {
+	return func(topic string, from, first int) *ghAnswer {
+		if first > n {
+			return &how
+		}
+		return nil
+	}
+}
+
+func TestSearchAPageThatIsTooSlowWorksInHalves(t *testing.T) {
+	names := numbered("n", 230)
+	for name, how := range tooSlow {
+		for _, limit := range []int{50, 25} {
+			s := newSearchServer(map[string][]string{"a": names})
+			s.slow = above(limit, how)
+			g := newGH(t, s.answer)
+			got, st, err := readSearch(t, g, "a")
+			if err != nil {
+				t.Fatalf("%s, up to %d: %v", name, limit, err)
+			}
+			if !reflect.DeepEqual(repoNames(got), names) {
+				t.Errorf("%s, up to %d: every name once and in order: got %d names", name, limit, len(got))
+			}
+			if st.Items != 230 || st.Out != 230 || len(st.Left) != 0 {
+				t.Errorf("%s, up to %d: %+v", name, limit, st)
+			}
+			for _, r := range g.names() {
+				if f := r.Variables["first"].(float64); f != 100 && f != 50 && f != 25 {
+					t.Errorf("%s, up to %d: a page of %v", name, limit, f)
+				}
+			}
+		}
+	}
+}
+
+func TestSearchAskingAgainStartsFromTheSameCursor(t *testing.T) {
+	s := newSearchServer(map[string][]string{"a": numbered("n", 130)})
+	s.slow = above(25, tooSlow["no data"])
+	g := newGH(t, s.answer)
+	if _, _, err := readSearch(t, g, "a"); err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	for _, r := range g.names() {
+		asked = append(asked, fmt.Sprintf("%v/%v", r.Variables["after"], r.Variables["first"]))
+	}
+	// Every page tries 100, then 50, then 25; a page of 25 gives the cursor for the next one.
+	want := []string{"<nil>/100", "<nil>/50", "<nil>/25", "c25/100", "c25/50", "c25/25", "c50/100", "c50/50", "c50/25",
+		"c75/100", "c75/50", "c75/25", "c100/100", "c100/50", "c100/25", "c125/100", "c125/50", "c125/25"}
+	if !reflect.DeepEqual(asked, want) {
+		t.Errorf("asked %v", asked)
+	}
+}
+
+func TestSearchATopicThatStaysTooSlowIsCutShort(t *testing.T) {
+	var topics []string
+	lists := map[string][]string{}
+	for i := 0; i < 20; i++ {
+		topic := fmt.Sprintf("t%02d", i)
+		topics = append(topics, topic)
+		lists[topic] = numbered(topic, 120)
+	}
+	s := newSearchServer(lists)
+	// Two of twenty topics are the 10 percent that the source may lose: one is slow from the start, one after 100 names.
+	s.slow = func(topic string, from, first int) *ghAnswer {
+		if topic == "t03" || (topic == "t11" && from >= 100) {
+			a := tooSlow["502"]
+			return &a
+		}
+		return nil
+	}
+	g := newGH(t, s.answer)
+	got, st, err := readSearch(t, g, topics...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Left[leftCutShort] != 2 || len(got) != 18*120+100 || st.Items != len(got) {
+		t.Errorf("%d candidates, %+v", len(got), st)
+	}
+	have := map[string]bool{}
+	for _, n := range repoNames(got) {
+		have[n] = true
+	}
+	if have["o/t03000"] || !have["o/t11099"] || have["o/t11100"] || !have["o/t19119"] {
+		t.Error("the cut topics keep the names they had and the others are complete")
+	}
+}
+
+func TestSearchTooManyCutTopicsFailTheSourceAtOnce(t *testing.T) {
+	lists := map[string][]string{}
+	var topics []string
+	for i := 0; i < 20; i++ {
+		topic := fmt.Sprintf("t%02d", i)
+		topics = append(topics, topic)
+		lists[topic] = numbered(topic, 10)
+	}
+	s := newSearchServer(lists)
+	s.slow = func(topic string, from, first int) *ghAnswer {
+		if topic == "t02" || topic == "t04" || topic == "t06" {
+			a := tooSlow["504"]
+			return &a
+		}
+		return nil
+	}
+	g := newGH(t, s.answer)
+	got, _, err := readSearch(t, g, topics...)
+	if err == nil || got != nil || !strings.Contains(err.Error(), "3 of 20 topics") {
+		t.Fatalf("%v %d", err, len(got))
+	}
+	for _, r := range g.reqs {
+		if topicOf(r) > "t06" {
+			t.Errorf("a topic after the third cut one was asked: %v", topicOf(r))
+		}
+	}
+	if len(g.details()) != 0 {
+		t.Error("the details are asked after the failure")
+	}
+	// Two cut topics of twenty are fine, and one of four is not.
+	g = newGH(t, s.answer)
+	if _, _, err := readSearch(t, g, "t02", "t00", "t01", "t03"); err == nil {
+		t.Error("1 of 4 topics is 25 percent")
+	}
+}
+
+func TestSearchARepoWithSeveralTopicsIsAskedForOnce(t *testing.T) {
+	s := newSearchServer(map[string][]string{
+		"a": {"o/shared", "o/onlya"},
+		"b": {"o/onlyb", "o/shared"},
+		"c": {"O/Shared", "o/onlyc"},
+	})
+	s.lookup.repos["o/shared"] = ghRepo("o/shared") // GitHub answers with the name of the repo, not with the one asked
+	g := newGH(t, s.answer)
+	got, st, err := readSearch(t, g, "a", "b", "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(repoNames(got), []string{"o/shared", "o/onlya", "o/onlyb", "o/onlyc"}) {
+		t.Errorf("got %v", repoNames(got))
+	}
+	asked := 0
+	for _, r := range g.details() {
+		asked += askedRepos(r)
+	}
+	if asked != 4 || len(g.details()) != 1 || st.Items != 4 {
+		t.Errorf("%d repos asked for in %d queries, %d items", asked, len(g.details()), st.Items)
+	}
+}
+
+func TestSearchARepoThatChangesBetweenTheTwoSteps(t *testing.T) {
+	s := newSearchServer(map[string][]string{"a": {
+		"o/fine", "o/moved", "o/deleted", "o/private", "o/disabled", "o/refused", "o/skipped", "o/moved-to-fine", "n/target",
+	}})
+	s.lookup.repos["o/moved"] = ghRepo("n/new")
+	delete(s.lookup.repos, "o/deleted")
+	s.lookup.repos["o/private"] = ghRepo("o/private", with("isPrivate", true))
+	s.lookup.repos["o/disabled"] = ghRepo("o/disabled", with("isDisabled", true))
+	s.lookup.errs = map[string]string{"o/refused": "FORBIDDEN"}
+	s.lookup.repos["o/skipped"] = ghRepo("o/skipped", withTopics("cli", "awesome-list"))
+	s.lookup.repos["o/moved-to-fine"] = ghRepo("o/fine") // a second name of a repo that is listed already
+	g := newGH(t, s.answer)
+	got, st, err := readSearch(t, g, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(repoNames(got), []string{"o/fine", "n/new", "n/target"}) {
+		t.Errorf("got %v", repoNames(got))
+	}
+	want := map[string]int{leftGone: 1, leftHidden: 2, leftRefused: 1, leftSkipTopic: 1, leftSameRepo: 1}
+	if st.Items != 9 || st.Out != 3 || !reflect.DeepEqual(st.Left, want) {
+		t.Errorf("%+v, want items 9, out 3 and %v", st, want)
+	}
+}
+
+func TestSearchNumbersAndRequestsOfAKnownInput(t *testing.T) {
+	// 230 names, listed twice by two topics, and a refused node on a page of names.
+	s := newSearchServer(map[string][]string{"a": numbered("n", 230), "b": numbered("n", 30)})
+	g := newGH(t, s.answer)
+	got, st, err := readSearch(t, g, "a", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// topic a: 100 + 100 + 30 names, topic b: 30 names; 230 repos, 50 to a query
+	if len(g.names()) != 4 || len(g.details()) != 5 || g.count() != 9 {
+		t.Errorf("%d requests for names, %d for details", len(g.names()), len(g.details()))
+	}
+	if len(got) != 230 || st.Items != 230 || st.Out != 230 || len(st.Left) != 0 {
+		t.Errorf("%d candidates, %+v", len(got), st)
+	}
+	// The same with a slow page of 100: every page of 100 is asked for twice, and nothing else changes.
+	s.slow = above(50, tooSlow["no data"])
+	g = newGH(t, s.answer)
+	got2, st2, err := readSearch(t, g, "a", "b")
+	if err != nil || !reflect.DeepEqual(got, got2) || !reflect.DeepEqual(st, st2) {
+		t.Fatalf("%v: the result depends on the slowness", err)
+	}
+	// a: pages of 50 at 0, 50, 100, 150, 200 (the last one has 30), each after a failed 100; b: one page after a failed 100
+	if len(g.names()) != 12 || len(g.details()) != 5 {
+		t.Errorf("%d requests for names, %d for details", len(g.names()), len(g.details()))
+	}
+}
+
+func TestSearchOneCountOfPointsServesBothSteps(t *testing.T) {
+	s := newSearchServer(map[string][]string{"a": numbered("n", 10)})
+	var reset time.Time
+	var g *gh
+	g = newGH(t, func(i int, r ghReq) ghAnswer {
+		a := s.answer(i, r)
+		if _, names := r.Variables["q"]; names {
+			a.body.(map[string]any)["data"].(map[string]any)["rateLimit"] = limitData(10, reset)
+		}
+		return a
+	})
+	reset = g.clock.Now().Add(10 * time.Minute)
+	if _, _, err := readSearch(t, g, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if slept := g.clock.Slept(); len(slept) != 1 || slept[0] < 10*time.Minute || len(g.details()) != 1 {
+		t.Errorf("slept %v: the details have to wait for the reset that the search learnt", slept)
+	}
+}
+
+func TestSearchOtherErrorsOfTheDetailsFailTheSource(t *testing.T) {
+	s := newSearchServer(map[string][]string{"a": numbered("n", 10)})
+	s.lookup.errs = map[string]string{"o/n003": "INTERNAL"}
+	g := newGH(t, s.answer)
+	got, _, err := readSearch(t, g, "a")
+	if err == nil || got != nil {
+		t.Errorf("%v %d", err, len(got))
+	}
+	if err != nil && (strings.Contains(err.Error(), "n003") || strings.Contains(err.Error(), testToken)) {
+		t.Errorf("the error names a repo: %v", err)
+	}
+}
+
+func TestGitHubSearchAndReadGitHubSearchAgree(t *testing.T) {
+	s := newSearchServer(map[string][]string{"a": numbered("n", 70)})
+	g := newGH(t, s.answer)
+	want, _, err := readSearch(t, g, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g = newGH(t, s.answer)
+	got, err := runSearch(t, g, "a")
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%v", err)
 	}
 }
