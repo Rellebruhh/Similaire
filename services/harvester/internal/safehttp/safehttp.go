@@ -92,13 +92,20 @@ func New(hosts []string) *Client {
 // Server errors, 429 and network errors are tried up to three times in all. Every other error is final. Errors name the
 // host and nothing of the address.
 func (c *Client) Get(ctx context.Context, url string, header map[string]string, maxBytes int64) (*Reply, error) {
-	return c.do(ctx, http.MethodGet, url, header, nil, maxBytes)
+	return c.do(ctx, http.MethodGet, url, header, nil, maxBytes, 0)
+}
+
+// GetPaced is Get for a host that is asked slowly: no wait between two tries is shorter than minWait, also when the server
+// sent no Retry-After or a shorter one. A server that is struggling gets one query a minute and not three in five seconds.
+// The wait is at most the longer of maxWait and minWait.
+func (c *Client) GetPaced(ctx context.Context, url string, header map[string]string, maxBytes int64, minWait time.Duration) (*Reply, error) {
+	return c.do(ctx, http.MethodGet, url, header, nil, maxBytes, minWait)
 }
 
 // Post is Get with a body. The only caller uses it for reads, so it is tried again the same way. It follows no redirect:
 // any 3xx answer is a *StatusError.
 func (c *Client) Post(ctx context.Context, url string, header map[string]string, body []byte, maxBytes int64) (*Reply, error) {
-	return c.do(ctx, http.MethodPost, url, header, body, maxBytes)
+	return c.do(ctx, http.MethodPost, url, header, body, maxBytes, 0)
 }
 
 // Now is the time of the client. Pauses and Retry-After dates use it, so tests can use a fake clock.
@@ -145,7 +152,7 @@ type result struct {
 	wait  time.Duration // the server's Retry-After, or -1
 }
 
-func (c *Client) do(ctx context.Context, method, raw string, header map[string]string, body []byte, maxBytes int64) (*Reply, error) {
+func (c *Client) do(ctx context.Context, method, raw string, header map[string]string, body []byte, maxBytes int64, minWait time.Duration) (*Reply, error) {
 	u, h, err := c.prepare(raw, header)
 	if err != nil {
 		return nil, err
@@ -164,10 +171,11 @@ func (c *Client) do(ctx context.Context, method, raw string, header map[string]s
 		if res.wait >= 0 {
 			wait = res.wait
 		}
+		wait = max(wait, minWait)
 		if err := ctx.Err(); err != nil {
 			return nil, ctxError(host, err)
 		}
-		if err := c.Sleep(ctx, min(wait, maxWait)); err != nil {
+		if err := c.Sleep(ctx, min(wait, max(maxWait, minWait))); err != nil {
 			if cerr := ctx.Err(); cerr != nil {
 				return nil, ctxError(host, cerr)
 			}

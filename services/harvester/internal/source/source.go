@@ -70,6 +70,8 @@ type Source struct {
 	MinUsers     int      `json:"min_users"`
 	MinLikes     int      `json:"min_likes"`
 	Terms        string   `json:"terms"`
+	// Paused is a sentence that says why the source is not read for now. A paused source is treated like one that is not due.
+	Paused string `json:"paused"`
 }
 
 // Limits is policy/limits.json. A field that is not here is an error when the file is read.

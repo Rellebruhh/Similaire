@@ -205,7 +205,7 @@ func TestTopics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(topics) != 88 || topics[0] != "ai-agent" {
+	if len(topics) != 91 || topics[0] != "ai-agent" {
 		t.Errorf("got %d topics, first %q", len(topics), topics[0])
 	}
 	seen := map[string]bool{}

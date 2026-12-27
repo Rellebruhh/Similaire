@@ -84,6 +84,7 @@
     "reviewed": false,
     "complete": true,
     "urls": ["https://registry.modelcontextprotocol.io/v0/servers"],
+    "paused": "Over 100,000 entries on 2026-12-27, many thousand more each month, and no sign of which are used. Popular MCP servers come through GitHub topics.",
     "terms": "CC0: https://modelcontextprotocol.io/registry/terms-of-service"
   },
   {

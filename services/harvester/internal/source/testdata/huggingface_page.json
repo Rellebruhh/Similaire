@@ -1,0 +1,71 @@
+[
+ {
+  "id": "enzostvs/deepsite",
+  "likes": 16548,
+  "createdAt": "2025-03-26T19:26:05.000Z",
+  "lastModified": "2026-02-06T12:47:43.000Z",
+  "cardData": {
+   "title": "DeepSite v4",
+   "short_description": "Generate any application by Vibe Coding it",
+   "license": "mit",
+   "sdk": "docker"
+  }
+ },
+ {
+  "id": "open-llm-leaderboard/open_llm_leaderboard",
+  "likes": 14179,
+  "createdAt": "2023-04-17T11:40:06.000Z",
+  "lastModified": "2026-05-27T08:54:50.000Z",
+  "cardData": {
+   "title": "Open LLM Leaderboard",
+   "short_description": "Track, rank and evaluate open LLMs and chatbots",
+   "license": "apache-2.0",
+   "sdk": "docker"
+  }
+ },
+ {
+  "id": "jbilcke-hf/ai-comic-factory",
+  "likes": 11363,
+  "createdAt": "2023-08-25T14:46:47.000Z",
+  "lastModified": "2025-10-30T19:17:19.000Z",
+  "cardData": {
+   "title": "AI Comic Factory",
+   "short_description": "Create your own AI comic with a single prompt",
+   "sdk": "docker"
+  }
+ },
+ {
+  "id": "Kwai-Kolors/Kolors-Virtual-Try-On",
+  "likes": 10242,
+  "createdAt": "2024-08-07T09:42:50.000Z",
+  "lastModified": "2026-04-01T06:36:42.000Z",
+  "cardData": {
+   "title": "Kolors Virtual Try-On",
+   "license": "apache-2.0",
+   "sdk": "gradio"
+  }
+ },
+ {
+  "id": "Stable-X/ReconViaGen",
+  "likes": 187,
+  "createdAt": "2025-09-03T12:42:52.000Z",
+  "lastModified": "2026-06-30T05:28:39.000Z",
+  "cardData": {
+   "title": "ReconViaGen",
+   "short_description": "High-fidelity 3D Geometry Generation from multi-view images",
+   "license": "mit",
+   "sdk": "gradio"
+  }
+ },
+ {
+  "id": "prashant-AI-ML/Wan-2.2-pro-Superb",
+  "likes": 187,
+  "createdAt": "2026-05-20T07:12:50.000Z",
+  "lastModified": "2026-09-25T23:33:07.000Z",
+  "cardData": {
+   "title": "Wan2.2 14B Pro Superb",
+   "short_description": "generate a video from an image with a text prompt",
+   "sdk": "gradio"
+  }
+ }
+]

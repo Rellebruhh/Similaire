@@ -1,0 +1,95 @@
+{
+ "info": {
+  "page": 1,
+  "pages": 803,
+  "results": 80232
+ },
+ "plugins": [
+  {
+   "name": "Elementor Agent Ready Website Builder",
+   "slug": "elementor",
+   "short_description": "Build WordPress sites visually or with AI. Atomic Editor, design systems, MCP for Claude, Codex and Cursor, and Agent Ready tools.",
+   "active_installs": 10000000,
+   "added": "2016-05-30",
+   "last_updated": "2026-12-21 1:56pm GMT",
+   "tags": {
+    "ai": "AI",
+    "editor": "editor",
+    "mcp": "mcp",
+    "page-builder": "page builder",
+    "website-builder": "website builder"
+   }
+  },
+  {
+   "name": "Yoast SEO &#8211; Advanced SEO with real-time guidance and built-in AI",
+   "slug": "wordpress-seo",
+   "short_description": "Real-time SEO guidance, schema, and AI built in. Help search engines and AI systems understand your content. All AI tools included, no hidden fees.",
+   "active_installs": 10000000,
+   "added": "2010-10-11",
+   "last_updated": "2026-12-14 8:50am GMT",
+   "tags": {
+    "llms-txt": "llms.txt",
+    "readability": "Readability",
+    "schema": "schema",
+    "seo": "seo",
+    "xml-sitemap": "xml sitemap"
+   }
+  },
+  {
+   "name": "Contact Form 7",
+   "slug": "contact-form-7",
+   "short_description": "Just another contact form plugin. Simple but flexible.",
+   "active_installs": 10000000,
+   "added": "2007-08-02",
+   "last_updated": "2026-11-23 2:28am GMT",
+   "tags": {
+    "contact-form": "contact form",
+    "schema-woven-validation": "schema-woven validation"
+   }
+  },
+  {
+   "name": "Classic Editor",
+   "slug": "classic-editor",
+   "short_description": "Enables the previous &quot;classic&quot; editor and the old-style Edit Post screen with TinyMCE, Meta Boxes, etc. Supports all plugins that extend this screen.",
+   "active_installs": 8000000,
+   "added": "2017-10-24",
+   "last_updated": "2026-05-28 1:51am GMT",
+   "tags": {
+    "block-editor": "block-editor",
+    "classic-editor": "classic editor",
+    "editor": "editor",
+    "gutenberg": "gutenberg"
+   }
+  },
+  {
+   "name": "ClickRank &#8211; Ai SEO Automation",
+   "slug": "clickrank-ai",
+   "short_description": "Supercharge your WordPress SEO with ClickRank.ai. Automate title &amp; meta descriptions, generate schema, optimize images, and more with the power of AI.",
+   "active_installs": 1000,
+   "added": "2025-08-07",
+   "last_updated": "2026-12-18 4:37pm GMT",
+   "tags": {
+    "ai": "AI",
+    "automation": "automation",
+    "seo": "seo",
+    "seo-automation": "SEO Automation",
+    "wordpress-sep": "wordpress SEP"
+   }
+  },
+  {
+   "name": "Styled Calendar &#8211; Customizable, Mobile Responsive Google Calendar Embeds",
+   "slug": "styled-calendar-customized-google-calendars",
+   "short_description": "Add a fully customized, mobile-responsive Google Calendar embed to your website in just a few simple clicks - no Google Calendar API configuration req &hellip;",
+   "active_installs": 1000,
+   "added": "2022-12-01",
+   "last_updated": "2026-08-13 10:58pm GMT",
+   "tags": {
+    "calendar": "calendar",
+    "google-calendar": "google calendar",
+    "mobile": "mobile",
+    "responsive": "responsive",
+    "style": "style"
+   }
+  }
+ ]
+}
