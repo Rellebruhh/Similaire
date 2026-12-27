@@ -649,6 +649,33 @@ fn shared_hosts_txt_keeps_one_bad_page_from_condemning_the_rest_of_its_host() {
 }
 
 #[test]
+fn shared_hosts_txt_names_the_hosts_that_held_good_apps_in_the_first_real_run() {
+    // Anyone can publish a note under app.simplenote.com, and URLhaus holds one mistaken report of a page of
+    // docs.github.com. A listing of another page there must not condemn the app next to it.
+    for (app, listed) in [
+        (
+            "https://app.simplenote.com/p/good",
+            "https://app.simplenote.com/p/evil\n",
+        ),
+        (
+            "https://docs.github.com/en/copilot/good",
+            "https://docs.github.com/en/evil\n",
+        ),
+    ] {
+        let world = world_with_listing("Good", app);
+        world.write("work/threats/urls.txt", listed);
+        let keys = catalog_with_list(&world, "shared_hosts.txt", None);
+        let key = app.trim_start_matches("https://").to_owned();
+        assert!(keys.contains(&key), "{app} is held by a page next to it");
+        // The same run without the list of shared hosts holds it, so the test sees the file at work.
+        let world = world_with_listing("Good", app);
+        world.write("work/threats/urls.txt", listed);
+        let keys = catalog_with_list(&world, "shared_hosts.txt", Some("# nobody\n"));
+        assert!(!keys.contains(&key), "{app} is published without the list");
+    }
+}
+
+#[test]
 fn lures_txt_holds_an_app_with_bait_text() {
     for (list, published) in [(None, false), (Some("# no phrases\n"), true)] {
         let world = world_with_listing("Free keygen", "https://bait.example");

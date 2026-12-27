@@ -1,0 +1,375 @@
+# The daily run: collect, judge, and publish a signed catalog as a GitHub Release. Read docs/RUNBOOK.md before changing it.
+#
+# Two jobs, on purpose:
+#   harvest reads text from strangers and can change nothing: it has no write permission and never sees a signing key.
+#   publish can write a release and sign, and only ever handles the four files that passed `verify`.
+# The malware list (work/threats/) stays on the runner of harvest: abuse.ch allows looking up, not publishing. It is in
+# no cache, no artifact and no log. Only work/state/ is cached, and only the four files and report.json are uploaded.
+name: harvest
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # not on the hour, when Actions is busiest
+  workflow_dispatch:
+    inputs:
+      bootstrap:
+        type: boolean
+        default: false
+        description: "First run only: there is no earlier catalog"
+      big_change:
+        type: boolean
+        default: false
+        description: "A source was added or removed: skip the size limits once"
+      publish:
+        type: boolean
+        default: false
+        description: "Publish the result as a release"
+
+permissions: {}
+
+concurrency:
+  group: catalog
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  harvest: # reads text from strangers, can't change anything
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # What kind of run is this? Everything that depends on it is decided here, once.
+      - name: Plan the run
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+          BIG_CHANGE: ${{ inputs.big_change }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [ "$BOOTSTRAP" = true ] && [ "$BIG_CHANGE" = true ]; then
+            echo "::error::Choose bootstrap or big_change, not both."
+            exit 1
+          fi
+          main=false
+          if [ "$REF" = refs/heads/main ]; then main=true; fi
+          publish=false
+          if [ "$main" = true ] && { [ "$EVENT" = schedule ] || [ "$PUBLISH" = true ]; }; then publish=true; fi
+          if [ "$main" != true ]; then
+            echo "::notice::This is not the main branch. The run collects and checks, but saves no state and publishes nothing."
+          fi
+          {
+            echo "main=$main"
+            echo "publish=$publish"
+          } >> "$GITHUB_OUTPUT"
+
+      # Yesterday's catalog is the memory of every takedown. Without it the run stops, before it reads anybody's site.
+      # It is trusted by its signature, not by `verify`: `verify` compares with today's schema, so one new column
+      # would stop the next run at yesterday's release.
+      - name: Get the last catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+        run: |
+          if out=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>&1); then
+            tag=$out
+          elif grep -q 'HTTP 404' <<<"$out"; then
+            tag=
+          else
+            echo "::error::GitHub did not say which release is the latest one. Nothing was read. Run the job again."
+            exit 1
+          fi
+
+          if [ "$BOOTSTRAP" = true ]; then
+            case "$tag" in
+              catalog-*)
+                echo "::error::There is a catalog already. Starting from nothing would forget every takedown, so bootstrap is refused. Run the job without it."
+                exit 1
+                ;;
+            esac
+            echo "Bootstrap: there is no earlier catalog, and none is read."
+            exit 0
+          fi
+
+          if [ -z "$tag" ]; then
+            echo "::error::There is no catalog yet. Run this workflow once by hand with bootstrap (and with publish, to publish the first one)."
+            exit 1
+          fi
+          case "$tag" in
+            catalog-*) ;;
+            *)
+              echo "::error::The release marked latest is not a catalog (its tag does not start with catalog-). Somebody published another release without --latest=false. Mark the last catalog as latest again: gh release edit TAG --latest"
+              exit 1
+              ;;
+          esac
+          if ! [[ $tag =~ ^catalog-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]+$ ]]; then
+            echo "::error::The tag of the latest catalog does not look like catalog-YYYY-MM-DD-RUNNUMBER."
+            exit 1
+          fi
+          echo "Last catalog: $tag"
+
+          mkdir -p work/previous
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir work/previous \
+            --pattern manifest.json --pattern catalog.ndjson --pattern delisted.ndjson
+          if [ "$(find work/previous -type f | wc -l)" != 3 ]; then
+            echo "::error::The last catalog does not have manifest.json, catalog.ndjson and delisted.ndjson."
+            exit 1
+          fi
+
+          # Only a file that this workflow signed on main is accepted.
+          for f in manifest.json catalog.ndjson delisted.ndjson; do
+            gh attestation verify "work/previous/$f" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/harvest.yml" \
+              --source-ref refs/heads/main \
+              --deny-self-hosted-runners
+          done
+
+          # The signature covers the manifest, and the manifest names the checksums of the other two.
+          for f in catalog.ndjson delisted.ndjson; do
+            want=$(jq -r --arg f "$f" '.files[$f].sha256' work/previous/manifest.json)
+            got=$(sha256sum "work/previous/$f" | cut -d' ' -f1)
+            if ! [[ $want =~ ^[0-9a-f]{64}$ ]] || [ "$want" != "$got" ]; then
+              echo "::error::$f of the last catalog does not match the checksum in its manifest."
+              exit 1
+            fi
+          done
+          echo "The last catalog is signed by this workflow on main, and its files match the manifest."
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: services/harvester/go.mod
+          cache-dependency-path: services/harvester/go.sum
+
+      - name: Build
+        run: |
+          rustup toolchain install
+          cargo build --release --locked -p similaire-gate
+          cd ../harvester
+          CGO_ENABLED=0 go build -trimpath -o ../../bin/ ./cmd/similaire-harvest
+        working-directory: services/engine
+
+      # What the launch sites and the waiting apps remember. Only on main: a run on another branch must not read
+      # or write what the daily run stands on. work/threats/ is never cached.
+      - name: Restore the state
+        if: ${{ steps.plan.outputs.main == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: work/state
+          key: catalog-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: catalog-state-
+
+      # The waiting list moves on only when this run publishes (see "Keep the waiting list").
+      - name: Remember the waiting list
+        run: |
+          mkdir -p work/state
+          if [ -f work/state/waiting.ndjson ]; then
+            cp work/state/waiting.ndjson "$RUNNER_TEMP/waiting.before"
+          else
+            : > "$RUNNER_TEMP/waiting.none"
+          fi
+
+      # The only step with a secret. It reads the sources, so it takes most of the time.
+      - name: Collect
+        id: collect
+        timeout-minutes: 155
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          URLHAUS_AUTH_KEY: ${{ secrets.URLHAUS_AUTH_KEY }}
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+        run: |
+          args=(-policy policy -work work -timeout 150m)
+          # The first run reads Wikidata on that day, whatever the date.
+          if [ "$BOOTSTRAP" = true ]; then args+=(-all); fi
+          bin/similaire-harvest collect "${args[@]}"
+
+      - name: Gate
+        id: gate
+        env:
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+          BIG_CHANGE: ${{ inputs.big_change }}
+        run: |
+          args=(--policy policy --work work --out dist --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
+          if [ "$BOOTSTRAP" = true ]; then args+=(--bootstrap); fi
+          if [ "$BIG_CHANGE" = true ]; then args+=(--big-change); fi
+          services/engine/target/release/similaire-gate "${args[@]}"
+
+      - name: Snapshot
+        env:
+          COMMIT: ${{ github.sha }}
+        run: bin/similaire-harvest snapshot -work work -dir dist -commit "$COMMIT"
+
+      # -feeds is written out in full: an empty value would turn the check of the threat lists off without a word.
+      - name: Verify
+        id: verify
+        run: bin/similaire-harvest verify -schemas schema -feeds policy/feeds.json dist
+
+      # Counts, source names and reason names only. A name or a link in a listing is a stranger's text, and a job
+      # summary renders Markdown.
+      - name: Summary
+        if: ${{ !cancelled() }}
+        env:
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+          BIG_CHANGE: ${{ inputs.big_change }}
+          PUBLISH: ${{ steps.plan.outputs.publish }}
+        run: |
+          {
+            echo "## Harvest"
+            echo
+            echo "bootstrap: \`${BOOTSTRAP:-false}\`, big_change: \`${BIG_CHANGE:-false}\`, publishes: \`$PUBLISH\`"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ ! -f dist/report.json ]; then
+            echo "The run stopped before it had a report. The log says where." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          jq -r '
+            def name: if type == "string" and test("^[a-z0-9][a-z0-9._-]{0,63}$") then . else "?" end;
+            def count: if type == "number" then floor else 0 end;
+            "| | |\n|---|---|",
+            "| apps in the last catalog | \(.previous | count) |",
+            "| apps published | \(.published | count) |",
+            "| new today | \(.new | count) |",
+            "| left today | \(.left | count) |",
+            "| waiting out the days | \(.waiting | count) |",
+            "| waiting list was missing | \(.waiting_state_missing == true) |",
+            "",
+            "### Sources",
+            "",
+            "| source | listings | published | held |",
+            "|---|---|---|---|",
+            (.sources | to_entries[] | "| \(.key | name) | \(.value.listings | count) | \(.value.published | count) | \(.value.held | count) |"),
+            "",
+            "### Why apps are held",
+            "",
+            "| reason | apps |",
+            "|---|---|",
+            (.reasons | to_entries[] | "| \(.key | name) | \(.value | count) |"),
+            "",
+            "### Sources that were skipped today",
+            "",
+            (if (.skipped | length) == 0 then "none" else (.skipped[] | "- \(.source | name)") end),
+            "",
+            "### Sources that are doubted",
+            "",
+            (if (.doubted | length) == 0 then "none" else (.doubted[] | "- \(.source | name): \(.missing | count) missing, \(.new | count) new") end)
+          ' dist/report.json >> "$GITHUB_STEP_SUMMARY"
+
+      # A run that publishes nothing, or that fails after the gate, leaves the waiting list as it found it. Otherwise
+      # apps that finished their days in this run would start over, because no catalog holds them.
+      - name: Keep the waiting list
+        if: ${{ always() && steps.plan.outputs.main == 'true' && !(steps.plan.outputs.publish == 'true' && steps.verify.outcome == 'success') }}
+        run: |
+          if [ -f "$RUNNER_TEMP/waiting.before" ]; then
+            cp "$RUNNER_TEMP/waiting.before" work/state/waiting.ndjson
+          elif [ -f "$RUNNER_TEMP/waiting.none" ]; then
+            rm -f work/state/waiting.ndjson
+          fi
+
+      # Also after a failure, once collect has started: the pages of the launch sites are written as soon as they are
+      # read, and a failed lookup must not mean reading the same 12,000 pages again.
+      - name: Save the state
+        if: ${{ always() && steps.plan.outputs.main == 'true' && steps.collect.conclusion != 'skipped' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: work/state
+          key: catalog-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # report.json names listings, so it is not private: anyone signed in to GitHub can download an artifact of a
+      # public repository. It goes alone, for 14 days, and never into the release.
+      - name: Upload the report
+        if: ${{ !cancelled() && hashFiles('dist/report.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report
+          path: dist/report.json
+          retention-days: 14
+          if-no-files-found: error
+
+      # The four files, by name, for the publish job. One day is enough.
+      - name: Upload the catalog
+        if: ${{ steps.plan.outputs.publish == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: catalog
+          path: |
+            dist/manifest.json
+            dist/catalog.ndjson
+            dist/catalog.sqlite
+            dist/delisted.ndjson
+          retention-days: 1
+          if-no-files-found: error
+
+  publish: # can publish, only handles files that passed verify
+    needs: harvest
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.publish)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: catalog
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Only the Go command, for `verify`, and no cache. Building Rust packages runs their build scripts, and this
+      # job may write releases and sign.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: services/harvester/go.mod
+          cache: false
+
+      - name: Build
+        working-directory: services/harvester
+        run: CGO_ENABLED=0 go build -trimpath -o ../../bin/ ./cmd/similaire-harvest
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: catalog
+          path: dist
+
+      - name: Verify again
+        run: |
+          if [ "$(ls -1 dist | LC_ALL=C sort | tr '\n' ' ')" != "catalog.ndjson catalog.sqlite delisted.ndjson manifest.json " ]; then
+            echo "::error::The artifact does not hold exactly the four files of a catalog."
+            exit 1
+          fi
+          bin/similaire-harvest verify -schemas schema -feeds policy/feeds.json dist
+
+      - name: Sign
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/manifest.json
+            dist/catalog.ndjson
+            dist/catalog.sqlite
+            dist/delisted.ndjson
+
+      # --latest keeps releases/latest/download/... pointing at the newest catalog. Never the report.
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_NUMBER: ${{ github.run_number }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          day=$(date -u +%F)
+          tag="catalog-$day-$RUN_NUMBER"
+          gh release create "$tag" \
+            dist/manifest.json dist/catalog.ndjson dist/catalog.sqlite dist/delisted.ndjson \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$COMMIT" \
+            --latest \
+            --title "Catalog $day" \
+            --notes "The catalog of $day. No known threats on $day. Check every file against manifest.json and see docs/CONTRACT.md."

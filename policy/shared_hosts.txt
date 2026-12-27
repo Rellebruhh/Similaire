@@ -5,6 +5,7 @@
 # Code hosting
 bitbucket.org
 codeberg.org
+docs.github.com
 framagit.org
 gist.github.com
 gitee.com
@@ -23,6 +24,7 @@ sourceforge.net
 
 # Sites and apps published by anyone
 airtable.com
+app.simplenote.com
 appspot.com
 azurestaticapps.net
 azurewebsites.net
