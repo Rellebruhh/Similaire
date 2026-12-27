@@ -923,6 +923,80 @@ fn the_licence_is_the_leads_else_the_repos_own_record() {
 }
 
 #[test]
+fn the_licence_comes_from_the_first_reviewed_store_that_names_an_open_one() {
+    let e = env();
+    // Homebrew leads and names no licence. Flathub and Scoop do.
+    let store = |source: &str, license: Option<&str>| {
+        let mut c = listing(source, "https://good.example/");
+        c.license = license.map(str::to_owned);
+        c
+    };
+    let licence = |candidates: &[Candidate]| {
+        let entry = entry_json(&e, candidates);
+        assert_eq!(entry["name"], "Example");
+        (entry["license"].clone(), entry["open_source"].clone())
+    };
+    let brew = store("homebrew", None);
+    let flat = store("flathub", Some("GPL-3.0-only"));
+    let scoop = store("scoop", Some("MIT"));
+    assert_eq!(
+        licence(&[brew.clone(), flat.clone()]),
+        (Value::from("GPL-3.0-only"), Value::Bool(true))
+    );
+    // The first in the order of trust wins, whatever the order of the input.
+    assert_eq!(
+        licence(&[scoop.clone(), flat.clone(), brew.clone()]).0,
+        "GPL-3.0-only"
+    );
+    // The lead's own licence is the one that stands.
+    let mut brew_with = brew.clone();
+    brew_with.license = Some("Apache-2.0".into());
+    assert_eq!(
+        licence(&[flat.clone(), brew_with, scoop.clone()]).0,
+        "Apache-2.0"
+    );
+    // A store that says something that is not an open licence is passed over.
+    let proprietary = store("flathub", Some("Freeware"));
+    assert_eq!(
+        licence(&[brew.clone(), proprietary.clone(), scoop.clone()]).0,
+        "MIT"
+    );
+    let invalid = store("flathub", Some("not valid!"));
+    assert_eq!(licence(&[brew.clone(), invalid, scoop]).0, "MIT");
+    // Nobody names one: none.
+    assert_eq!(
+        licence(&[brew.clone(), proprietary]),
+        (Value::Null, Value::Null)
+    );
+    // A page that doesn't speak for the app names one, and it isn't taken.
+    let mut stranger = homepage();
+    stranger.license = Some("MIT".into());
+    assert_eq!(
+        licence(&[brew.clone(), stranger.clone()]),
+        (Value::Null, Value::Null)
+    );
+    // The repo's own record still speaks, after the stores.
+    let mut record = repo("good/app");
+    record.license = Some("MIT".into());
+    let mut brew_of_repo = listing("homebrew", "https://github.com/good/app");
+    brew_of_repo.repo_url = brew_of_repo.url.take();
+    let mut flat_of_repo = brew_of_repo.clone();
+    flat_of_repo.source = "flathub".into();
+    flat_of_repo.license = Some("GPL-3.0-only".into());
+    assert_eq!(
+        entry_json(&e, &[brew_of_repo.clone(), flat_of_repo, record.clone()])["license"],
+        "GPL-3.0-only"
+    );
+    let mut post_about_repo = listing("hackernews", "https://github.com/good/app");
+    post_about_repo.repo_url = post_about_repo.url.take();
+    post_about_repo.license = Some("GPL-3.0-only".into());
+    assert_eq!(
+        entry_json(&e, &[brew_of_repo, post_about_repo, record])["license"],
+        "MIT"
+    );
+}
+
+#[test]
 fn categories_follow_topics_and_labels_then_keywords_then_uncategorized() {
     let e = env();
     let with = |name: &str, tagline: &str, topics: &[&str]| {
