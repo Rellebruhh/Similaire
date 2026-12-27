@@ -132,8 +132,12 @@ func TestEveryRepoIsLookedUp(t *testing.T) {
 		hnPost("2", "Gamma", "https://github.com/hn/gamma/tree/main/docs"),
 		hnPost("3", "Other", "https://example.com/not-github"),
 	}
-	// The GitHub search returns one repo of its own: it is known, so it is not asked for.
-	w.search = []any{repoRecord("search/own")}
+	// The GitHub search finds two repos and asks for their details itself. One is listed, so the command doesn't ask for it
+	// again although the last catalog has it. The other has a topic that is skipped.
+	skipped := repoRecord("search/skipped")
+	skipped["repositoryTopics"] = map[string]any{"nodes": []any{map[string]any{"topic": map[string]any{"name": "awesome-list"}}}}
+	w.repos["search/own"], w.repos["search/skipped"] = repoRecord("search/own"), skipped
+	w.search = []any{map[string]any{"nameWithOwner": "search/own"}, map[string]any{"nameWithOwner": "search/skipped"}}
 	work := t.TempDir()
 	writeFile(t, filepath.Join(work, "previous", "catalog.ndjson"),
 		`{"key":"github.com/old/app#part","url":"https://old.example/","repo_url":"https://github.com/old/app"}`+"\n"+
@@ -145,9 +149,12 @@ func TestEveryRepoIsLookedUp(t *testing.T) {
 	}
 	got := slices.Clone(w.asked)
 	slices.Sort(got)
-	want := []string{"github.com/brew/alpha", "github.com/hn/beta", "github.com/hn/gamma", "github.com/old/app"}
+	want := []string{"github.com/brew/alpha", "github.com/hn/beta", "github.com/hn/gamma", "github.com/old/app", "github.com/search/own", "github.com/search/skipped"}
 	if !slices.Equal(got, want) {
-		t.Errorf("looked up %v, want %v", got, want)
+		t.Errorf("looked up %v, want each of %v once", got, want)
+	}
+	if line := "github: items 2, left out: topic of skip_topics 1, listings 1\n"; !strings.Contains(o.out, line) {
+		t.Errorf("standard output has no line %q:\n%s", line, o.out)
 	}
 }
 

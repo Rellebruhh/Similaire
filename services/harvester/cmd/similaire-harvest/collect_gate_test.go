@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,6 +60,24 @@ func (g gateRun) catalog(t *testing.T) string {
 		t.Fatal(err, g.output)
 	}
 	return string(b)
+}
+
+// nextDay is a work folder for the day after: what the gate published yesterday, and its waiting list.
+func (g gateRun) nextDay(t *testing.T, yesterday string) string {
+	t.Helper()
+	work := t.TempDir()
+	for from, to := range map[string]string{
+		filepath.Join(g.out, "catalog.ndjson"):              "previous/catalog.ndjson",
+		filepath.Join(g.out, "delisted.ndjson"):             "previous/delisted.ndjson",
+		filepath.Join(yesterday, "state", "waiting.ndjson"): "state/waiting.ndjson",
+	} {
+		b, err := os.ReadFile(from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(work, to), string(b))
+	}
+	return work
 }
 
 func TestTheGateReadsWhatCollectWrites(t *testing.T) {
@@ -150,14 +169,7 @@ func TestAFailedSourceKeepsItsAppsInTheGate(t *testing.T) {
 		t.Fatalf("day one: %d\n%s\n%s", g1.code, g1.output, g1.catalog(t))
 	}
 
-	work := t.TempDir()
-	for _, name := range []string{"catalog.ndjson", "delisted.ndjson"} {
-		b, err := os.ReadFile(filepath.Join(g1.out, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		writeFile(t, filepath.Join(work, "previous", name), string(b))
-	}
+	work := g1.nextDay(t, day1.work)
 	w2 := goodWorld(t)
 	w2.brew = nil // Homebrew is down today
 	day2 := w2.run(policy, work, nil)
@@ -173,5 +185,47 @@ func TestAFailedSourceKeepsItsAppsInTheGate(t *testing.T) {
 	}
 	if !strings.Contains(g2.catalog(t), "alpha.example") {
 		t.Errorf("the app of the failed source is gone:\n%s", g2.catalog(t))
+	}
+}
+
+// An organization can hide its public repos from programs like ours. One such repo must not stop the day: its app is
+// left out while GitHub hides it, nobody else's is, and it comes back by itself.
+func TestARepoThatGitHubHidesLeavesAndComesBack(t *testing.T) {
+	gatePath(t)
+	policy := basic(t)
+	const hidden = "github.com/owner03/repo"
+	var work string
+	for day, refused := range []bool{false, true, false} {
+		w := newWorld(t)
+		w.brew = []map[string]any{cask("alpha", "Alpha", "https://alpha.example/")}
+		w.hn = hnManyRepos(20)
+		for i := range 20 {
+			w.repos[fmt.Sprintf("owner%02d/repo", i)] = repoRecord(fmt.Sprintf("owner%02d/repo", i))
+		}
+		if refused {
+			w.repoErr["owner03/repo"] = "FORBIDDEN"
+		}
+		args := []string{}
+		if day == 0 {
+			work, args = t.TempDir(), []string{"--bootstrap"}
+		}
+		o := w.run(policy, work, nil)
+		if o.err != nil {
+			t.Fatalf("day %d: %v\n%s", day+1, o.err, o.out)
+		}
+		g := runGate(t, policy, work, args...)
+		if g.code != 0 {
+			t.Fatalf("day %d: the gate stopped with %d:\n%s", day+1, g.code, g.output)
+		}
+		if listed := strings.Contains(g.catalog(t), hidden); listed == refused {
+			t.Errorf("day %d: listed is %v while GitHub hiding it is %v", day+1, listed, refused)
+		}
+		if n := strings.Count(g.catalog(t), "\n"); (refused && n != 20) || (!refused && n != 21) {
+			t.Errorf("day %d: %d apps in the catalog", day+1, n)
+		}
+		if b, err := os.ReadFile(filepath.Join(g.out, "delisted.ndjson")); err != nil || strings.Contains(string(b), hidden) {
+			t.Errorf("day %d: the app was taken down for good: %v\n%s", day+1, err, b)
+		}
+		work = g.nextDay(t, work)
 	}
 }
