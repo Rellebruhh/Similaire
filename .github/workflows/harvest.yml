@@ -41,6 +41,7 @@ jobs:
     timeout-minutes: 180
     permissions:
       contents: read
+      attestations: read # for gh attestation verify of the last catalog
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,6 +81,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BOOTSTRAP: ${{ inputs.bootstrap }}
         run: |
+          if [ "$BOOTSTRAP" = true ]; then
+            # Whichever release is marked latest: a catalog may exist while another release took the mark.
+            if ! tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name' 2>/dev/null); then
+              echo "::error::GitHub did not list the releases, so nobody can tell whether a catalog exists. Nothing was read. Run the job again."
+              exit 1
+            fi
+            if grep -q '^catalog-' <<<"$tags"; then
+              echo "::error::A catalog release exists. Starting from nothing would forget every takedown, so bootstrap is refused. Run the job without it. If the daily run says the latest release is not a catalog, mark the last catalog as latest again (gh release edit LAST_CATALOG_TAG --latest) and run without bootstrap."
+              exit 1
+            fi
+            echo "Bootstrap: there is no earlier catalog, and none is read."
+            exit 0
+          fi
+
           if out=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>&1); then
             tag=$out
           elif grep -q 'HTTP 404' <<<"$out"; then
@@ -87,17 +102,6 @@ jobs:
           else
             echo "::error::GitHub did not say which release is the latest one. Nothing was read. Run the job again."
             exit 1
-          fi
-
-          if [ "$BOOTSTRAP" = true ]; then
-            case "$tag" in
-              catalog-*)
-                echo "::error::There is a catalog already. Starting from nothing would forget every takedown, so bootstrap is refused. Run the job without it."
-                exit 1
-                ;;
-            esac
-            echo "Bootstrap: there is no earlier catalog, and none is read."
-            exit 0
           fi
 
           if [ -z "$tag" ]; then
@@ -145,6 +149,25 @@ jobs:
           done
           echo "The last catalog is signed by this workflow on main, and its files match the manifest."
 
+      # What the launch sites and the waiting apps remember. Only on main: a run on another branch must not read
+      # or write what the daily run stands on. work/threats/ is never cached.
+      - name: Restore the state
+        id: restore
+        if: ${{ steps.plan.outputs.main == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: work/state
+          key: catalog-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: catalog-state-
+
+      # actions/cache/restore only warns when the cache service fails. Going on from an empty state would save it as
+      # the newest one, and every waiting app would start over.
+      - name: Stop without the state
+        if: ${{ steps.plan.outputs.main == 'true' && steps.restore.outputs.cache-matched-key == '' && inputs.bootstrap != true && inputs.big_change != true }}
+        run: |
+          echo "::error::The state of the last run could not be restored. Nothing was read. Run the job again. Only if the state is really gone (gh cache list --key catalog-state-), run it with big_change."
+          exit 1
+
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: services/harvester/go.mod
@@ -157,26 +180,6 @@ jobs:
           cd ../harvester
           CGO_ENABLED=0 go build -trimpath -o ../../bin/ ./cmd/similaire-harvest
         working-directory: services/engine
-
-      # What the launch sites and the waiting apps remember. Only on main: a run on another branch must not read
-      # or write what the daily run stands on. work/threats/ is never cached.
-      - name: Restore the state
-        if: ${{ steps.plan.outputs.main == 'true' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: work/state
-          key: catalog-state-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: catalog-state-
-
-      # The waiting list moves on only when this run publishes (see "Keep the waiting list").
-      - name: Remember the waiting list
-        run: |
-          mkdir -p work/state
-          if [ -f work/state/waiting.ndjson ]; then
-            cp work/state/waiting.ndjson "$RUNNER_TEMP/waiting.before"
-          else
-            : > "$RUNNER_TEMP/waiting.none"
-          fi
 
       # The only step with a secret. It reads the sources, so it takes most of the time.
       - name: Collect
@@ -263,17 +266,6 @@ jobs:
             "",
             (if (.doubted | length) == 0 then "none" else (.doubted[] | "- \(.source | name): \(.missing | count) missing, \(.new | count) new") end)
           ' dist/report.json >> "$GITHUB_STEP_SUMMARY"
-
-      # A run that publishes nothing, or that fails after the gate, leaves the waiting list as it found it. Otherwise
-      # apps that finished their days in this run would start over, because no catalog holds them.
-      - name: Keep the waiting list
-        if: ${{ always() && steps.plan.outputs.main == 'true' && !(steps.plan.outputs.publish == 'true' && steps.verify.outcome == 'success') }}
-        run: |
-          if [ -f "$RUNNER_TEMP/waiting.before" ]; then
-            cp "$RUNNER_TEMP/waiting.before" work/state/waiting.ndjson
-          elif [ -f "$RUNNER_TEMP/waiting.none" ]; then
-            rm -f work/state/waiting.ndjson
-          fi
 
       # Also after a failure, once collect has started: the pages of the launch sites are written as soon as they are
       # read, and a failed lookup must not mean reading the same 12,000 pages again.

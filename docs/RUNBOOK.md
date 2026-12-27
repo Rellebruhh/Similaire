@@ -17,7 +17,8 @@ Secrets: only `URLHAUS_AUTH_KEY` (repository secret), and only the `collect` ste
 
 ```bash
 gh workflow run harvest.yml --ref main -f publish=true      # add -f big_change=true or -f bootstrap=true when a job below says so
-gh run watch --exit-status "$(gh run list --workflow harvest.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
+sleep 10                                                    # the run needs a few seconds to show up in the list
+gh run watch --exit-status "$(gh run list --workflow harvest.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId')"
 ```
 
 You see two jobs. `harvest` takes one to two hours (the GitHub search is the longest part, 3 hours is the limit), `publish` a few minutes. The run page shows a summary with counts, the names of sources and the names of reasons. It never shows an app's name or link.
@@ -103,13 +104,13 @@ Worked when `gh workflow list --all` shows `harvest` as `disabled_manually`. The
 
 **A false alarm** (an app is held and shouldn't be): add `KEY DATE` to `policy/allow.txt`, where `DATE` is the day you looked at it (`2027-01-05`), merge, run with `publish`. It clears the holds `too_new`, `owner_too_new`, `lure_text`, `hidden_text`, `lookalike_host` and `delisted` (a takedown from that day or before). It never clears a live threat listing, a bad link, `deny.txt` or a repo that is gone. When a threat list was wrong about a whole host, the keys of all its apps are in `report.json` (`jq '.held[] | select(.reasons | index("threat_listed")) | .key' report.json`), and the fix is the host in `policy/shared_hosts.txt`.
 
-**The run says "There is no catalog yet".** It started before the first catalog was published. Run it once by hand with `bootstrap` and `publish`. `bootstrap` is refused when a catalog exists: starting from nothing would forget every takedown. If every catalog is truly lost, the takedowns in `delisted.ndjson` are lost with them: put the keys you remember in `policy/deny.txt` before the first run, and ask the architect how to start over.
+**The run says "There is no catalog yet".** It started before the first catalog was published. Run it once by hand with `bootstrap` and `publish`. `bootstrap` is refused as soon as any release has a tag that starts with `catalog-`, whichever one is marked latest: starting from nothing would forget every takedown. If every catalog is truly lost, the takedowns in `delisted.ndjson` are lost with them: put the keys you remember in `policy/deny.txt` before the first run, and ask the architect how to start over.
 
-**The run says the latest release is not a catalog.** Somebody published another release without `--latest=false`. Fix with `gh release edit LAST_CATALOG_TAG --latest`.
+**The run says the latest release is not a catalog.** Somebody published another release without `--latest=false`. Fix with `gh release edit LAST_CATALOG_TAG --latest`. **Don't run with `bootstrap` to get past it:** that would forget every takedown, and the run refuses it anyway while a catalog release exists.
 
 **An app is held as `unverified_repo`.** GitHub refuses to show us that repo (for example an organization with an IP allow list), so we can't tell that it exists. It comes back by itself when GitHub answers. Nothing to do. If many apps say it, the run stops by itself.
 
-**The cache is lost** (the report says `waiting_state_missing: true`): apps that were waiting out their 30 days start over, the launch sites are read from the start at the usual pace, and the next run needs `big_change`. Nothing published is lost.
+**The state can't be restored** (the run stops at "Stop without the state", before it reads anybody's site): the cache service may only have failed. Run the job again. Only if the state is really gone (`gh cache list --key catalog-state-` shows nothing), run it with `big_change`: the apps that were waiting out their 30 days start over, the launch sites are read from the start at the usual pace, and the report says `waiting_state_missing: true`. Nothing published is lost.
 
 **The format changes** (`schema/app.schema.json`): the next run still has to read yesterday's catalog, so the engine must accept the old and the new format for one release. Don't start with `bootstrap` instead: that forgets every takedown.
 
