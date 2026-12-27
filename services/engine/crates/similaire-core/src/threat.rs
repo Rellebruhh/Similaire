@@ -71,6 +71,8 @@ pub struct Threats {
     shared_hosts: HashSet<String>,
     gone_keys: HashSet<String>,
     gone_hosts: HashSet<String>,
+    /// Repos that we asked GitHub about and that it refused to show us. Nobody knows whether they still exist.
+    unread_keys: HashSet<String>,
     /// Apps that were taken down earlier, and what is below them.
     delisted: Takedowns,
 }
@@ -128,6 +130,7 @@ impl Threats {
             gone_hosts: list_lines(gone_hosts)
                 .filter_map(|h| host_name(&h))
                 .collect(),
+            unread_keys: HashSet::new(),
             delisted: policy.takedowns(),
         };
         for line in urls.lines() {
@@ -273,6 +276,20 @@ impl Threats {
         let key = key.split_once('#').map_or(key.as_str(), |(base, _)| base);
         let host = key.split_once('/').map_or(key, |(host, _)| host);
         self.gone_keys.contains(key) || self.gone_hosts.contains(host)
+    }
+
+    /// Names the repos that we asked GitHub about and that it refused to show us, one key per line like `gone_keys`.
+    #[must_use]
+    pub fn with_unread(mut self, unread_keys: &str) -> Threats {
+        self.unread_keys = list_lines(unread_keys).map(|k| k.to_lowercase()).collect();
+        self
+    }
+
+    /// The key is in `unread_keys`. A `#part` is not part of the repo's name.
+    pub fn is_unread(&self, key: &str) -> bool {
+        let key = key.to_lowercase();
+        let key = key.split_once('#').map_or(key.as_str(), |(base, _)| base);
+        self.unread_keys.contains(key)
     }
 
     /// The host no longer resolves, so anyone could register it.
@@ -666,6 +683,21 @@ mod tests {
         assert!(!t.lists(&link("https://good.example/x")));
         assert!(t.domains.is_empty());
         assert!(t.addresses.is_empty());
+    }
+
+    #[test]
+    fn unread_keys_name_a_repo_and_not_its_host() {
+        let t = Threats::new("", "", "", "", &policy(""))
+            .with_unread("# refused\n\nGitHub.com/Org/Repo\ngithub.com/org/other\n");
+        assert!(t.is_unread("github.com/org/repo"));
+        assert!(t.is_unread("github.com/ORG/repo#tool"));
+        assert!(t.is_unread("github.com/org/other"));
+        assert!(!t.is_unread("github.com/org/third"));
+        assert!(!t.is_unread("github.com/org/repo2"));
+        assert!(!t.is_unread("github.com"));
+        // Nothing is unread unless a file says so, and unread is not gone.
+        assert!(!Threats::new("", "", "", "", &policy("")).is_unread("github.com/org/repo"));
+        assert!(!t.is_gone("github.com/org/repo"));
     }
 
     #[test]

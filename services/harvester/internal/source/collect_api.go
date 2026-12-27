@@ -116,7 +116,9 @@ func ReadCounted(ctx context.Context, c *safehttp.Client, s Source, l Limits, no
 	case "hackernews":
 		plain(HackerNews)
 	case githubSource:
-		plain(GitHubSearch(token, topics))
+		storeOf(func(ctx context.Context, c *safehttp.Client, s Source, l Limits, now time.Time) ([]Candidate, storeStats, error) {
+			return readGitHubSearch(ctx, c, token, topics, s, l, now)
+		})
 	default:
 		return nil, n, fmt.Errorf("%s: there is no reader for this source", s.Name)
 	}

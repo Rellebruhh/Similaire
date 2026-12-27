@@ -246,13 +246,9 @@ fn read_threats(work: &Path, policy: &Policy) -> Result<Threats, Bad> {
     }
     let gone_keys = required(work, "gone_keys.txt")?;
     let gone_hosts = required(work, "gone_hosts.txt")?;
-    Ok(Threats::new(
-        &domains,
-        &urls,
-        &gone_keys,
-        &gone_hosts,
-        policy,
-    ))
+    // Repos that `collect` asked for and GitHub refused to show. An empty file is fine, a missing one is not.
+    let unread_keys = required(work, "unread_keys.txt")?;
+    Ok(Threats::new(&domains, &urls, &gone_keys, &gone_hosts, policy).with_unread(&unread_keys))
 }
 
 fn read_sources(work: &Path, policy: &Policy) -> Result<(BTreeSet<String>, Vec<Skipped>), Bad> {

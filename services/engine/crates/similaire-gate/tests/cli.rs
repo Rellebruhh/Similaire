@@ -48,7 +48,7 @@ const POLICY_FILES: [(&str, &str); 10] = [
     ),
 ];
 
-const WORK_FILES: [&str; 9] = [
+const WORK_FILES: [&str; 10] = [
     "candidates.ndjson",
     "answered.json",
     "skipped.json",
@@ -57,6 +57,7 @@ const WORK_FILES: [&str; 9] = [
     "threats/urls.txt",
     "gone_keys.txt",
     "gone_hosts.txt",
+    "unread_keys.txt",
     "previous/catalog.ndjson",
 ];
 
@@ -101,6 +102,7 @@ impl World {
         world.write("work/threats/urls.txt", "https://listed.example/bad\n");
         world.write("work/gone_keys.txt", "");
         world.write("work/gone_hosts.txt", "");
+        world.write("work/unread_keys.txt", "");
         // Stored apps that nobody names today stay, so a single takedown is not too much of the catalog.
         let mut previous = vec![stored("alpha.example"), stored("beta.example")];
         previous.extend((0..8).map(|i| stored(&format!("filler{i}.example"))));
@@ -544,6 +546,24 @@ fn gone_keys_and_gone_hosts_take_apps_down_and_are_remembered() {
     // Without the file the repo has no record today, and the run stops.
     world.write("work/gone_keys.txt", "");
     assert_eq!(code(&world.run(&[])), 3);
+}
+
+#[test]
+fn a_repo_that_github_hides_does_not_stop_the_run() {
+    let world = World::new();
+    let mut all: Vec<String> = (0..8)
+        .map(|i| stored(&format!("filler{i}.example")))
+        .collect();
+    all.extend([stored("alpha.example"), stored("github.com/o/hidden")]);
+    world.write("work/previous/catalog.ndjson", &lines(&all));
+    // Nobody looked the repo up, so the run stops, as it always did.
+    assert_eq!(code(&world.run(&[])), 3);
+    // Collect asked for it and GitHub refused: the app is not listed today, and nothing is remembered.
+    world.write("work/unread_keys.txt", "# refused\ngithub.com/o/hidden\n");
+    let output = world.run(&[]);
+    assert_eq!(code(&output), 0, "{}", text(&output.stderr));
+    assert!(!catalog_keys(&world).contains(&"github.com/o/hidden".to_owned()));
+    assert_eq!(world.read("out/delisted.ndjson").unwrap(), "");
 }
 
 #[test]

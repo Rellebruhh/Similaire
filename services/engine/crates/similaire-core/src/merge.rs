@@ -526,6 +526,12 @@ fn last_look(
         if cx.policy.denies(key) {
             reasons.insert(Reason::Denied);
         }
+        // A file below the repo that the lists name makes the repo itself a listed place.
+        let listed = parse_link(&format!("https://{}", base_key(key)), &[])
+            .is_ok_and(|link| cx.threats.lists(&link));
+        if listed {
+            reasons.insert(Reason::ThreatListed);
+        }
         (reasons, BTreeSet::new())
     } else {
         let known = Known {
@@ -674,6 +680,8 @@ fn check_refreshed(
         .iter()
         .filter(|e| e.key.starts_with("github.com/"))
         .filter(|e| !looked_up.contains(base_key(&e.key)) && !threats.is_gone(&e.key))
+        // GitHub refused to show it: it can't be told apart from a repo we never asked for, so the app leaves instead.
+        .filter(|e| !threats.is_unread(&e.key))
         // A repo that a maintainer refuses needs no record: it leaves, or is held as denied.
         .filter(|e| !is_refused(&e.key, policy))
         .map(|e| &e.key)
@@ -990,11 +998,13 @@ fn find_left(
 
 /// The apps that left and may wait, each with the day it was first seen: those that no source lists any more, and those
 /// that are held today for another reason. One day with a wrong phrase in lures.txt must not cost an undated app a
-/// month. A held `github.com/` app starts from today, because its repo may have been registered again.
+/// month. A `github.com/` app that is held, or that GitHub didn't show us today, starts from today, because its repo may
+/// have been registered again.
 fn leavers_that_wait(
     left: &[Left],
     stored: &BTreeMap<&str, Stored>,
     policy: &Policy,
+    threats: &Threats,
     gone_pages: &BTreeSet<String>,
     now: Timestamp,
 ) -> Vec<(String, Waiting)> {
@@ -1002,11 +1012,12 @@ fn leavers_that_wait(
         .filter_map(|l| stored.get(l.key.as_str()).map(|s| (l, s)))
         .filter(|(_, s)| s.may_wait(policy, gone_pages))
         .map(|(l, s)| {
-            let held_repo = !l.reasons.is_empty() && l.key.starts_with("github.com/");
+            let maybe_another_repo = l.key.starts_with("github.com/")
+                && (!l.reasons.is_empty() || threats.is_unread(&l.key));
             (
                 s.entry.key.clone(),
                 Waiting {
-                    first_seen: if held_repo {
+                    first_seen: if maybe_another_repo {
                         now
                     } else {
                         s.entry.first_seen_at
@@ -1037,6 +1048,15 @@ pub fn build(
         big_change,
     } = run;
 
+    // GitHub refuses to show us these repos, so whatever its source says of them today counts for nothing: each is
+    // judged as if it had no record, which never clears anything.
+    let candidates: Vec<Candidate> = candidates
+        .into_iter()
+        .filter(|c| {
+            c.source != GITHUB_SOURCE
+                || !candidate_key(c, policy).is_some_and(|key| threats.is_unread(&key))
+        })
+        .collect();
     check_refreshed(&previous, &candidates, policy, &threats)?;
     // A page that a maintainer ignores counts for nothing, from here on: not as a listing, not as a lookup.
     let candidates: Vec<Candidate> = candidates
@@ -1099,7 +1119,7 @@ pub fn build(
             by_source,
         });
     }
-    let leavers = leavers_that_wait(&left, &stored, policy, &gone_pages, now);
+    let leavers = leavers_that_wait(&left, &stored, policy, &threats, &gone_pages, now);
     let waiting = update_waiting(&waiting, &decisions, leavers, policy, &takedowns.lines, now);
 
     let previous_keys: HashSet<&str> = previous.iter().map(|e| e.key.as_str()).collect();
