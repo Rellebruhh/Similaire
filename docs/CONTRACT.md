@@ -15,9 +15,9 @@ cd services/harvester
 go run ./cmd/similaire-harvest check -schema ../../schema/app.schema.json YOUR_FILE.ndjson
 ```
 
-## Where the real data will be
+## Where the data is
 
-Nothing is published yet. After the first run these links always point at the newest catalog:
+A new catalog comes out once a day, and these links always point at the newest one:
 
 `https://github.com/Rellebruhh/Similaire/releases/latest/download/<file>`
 
@@ -78,7 +78,7 @@ If your framework needs an exception, raise it in the pull request. Never add `'
    - Signs are dropped, so `C++` and `C#` both search for `c`.
    - Japanese and Chinese have no spaces between words, so a whole phrase counts as one. Put a `*` after the closing quote (`"ノート"*`) to find phrases that start with the text.
 5. Limit how many results one call can return.
-6. Expect a large `catalog.sqlite`: 239 MB for the first 64,000 apps, and more as the catalog grows. Download it once a day at most, and only when the manifest shows a new date.
+6. Expect a large `catalog.sqlite`: 215 MB for the first 57,000 apps, and more as the catalog grows. Download it once a day at most, and only when the manifest shows a new date.
 
 ## Changing the format
 
