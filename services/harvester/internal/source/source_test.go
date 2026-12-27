@@ -107,7 +107,7 @@ func TestLoadReadsTheRealPolicy(t *testing.T) {
 	want := Limits{
 		CoolingOffDays: 30, MinOwnerAgeDays: 90, HNMinPoints: 10, HNWindowDays: 365, GitHubMinStars: 50,
 		GitHubPushedWithinDays: 365, GitHubMaxPagesPerTopic: 5, MaxNewPerSource: 3000, MaxRemovedRatio: 0.2,
-		MaxSourceLossRatio: 0.1, ForgetWaitingAfterDays: 21, PagesPerSitePerRun: 3000, PageIntervalSeconds: 1,
+		MaxSourceLossRatio: 0.1, ForgetWaitingAfterDays: 21, PagesPerSitePerRun: 3000, PageIntervalSeconds: 1, MinutesPerSource: 75,
 		PageRefreshDays: 90, MaxNameChars: 80, MaxTaglineChars: 200, MaxTags: 20,
 		SkipTopics: []string{"awesome", "awesome-list", "tutorial", "course", "boilerplate", "template", "starter-kit", "dataset", "interview", "roadmap", "dotfiles"},
 	}

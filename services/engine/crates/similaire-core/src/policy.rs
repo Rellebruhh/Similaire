@@ -90,6 +90,8 @@ pub struct Limits {
     pub forget_waiting_after_days: u32,
     pub pages_per_site_per_run: u64,
     pub page_interval_seconds: u32,
+    /// How long the collector lets one source read. Only the collector uses it.
+    pub minutes_per_source: u32,
     pub page_refresh_days: u32,
     pub max_name_chars: usize,
     pub max_tagline_chars: usize,

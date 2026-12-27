@@ -1,5 +1,5 @@
-// Command similaire-harvest builds the Similaire catalog. For now it can check a catalog file, build a snapshot from the
-// gate's output and verify a snapshot.
+// Command similaire-harvest builds the Similaire catalog: collect reads the sources and writes the work folder for the
+// gate, check checks a catalog file, snapshot builds a snapshot from the gate's output and verify verifies one.
 package main
 
 import (
@@ -12,7 +12,7 @@ import (
 	"github.com/Rellebruhh/Similaire/services/harvester/internal/contract"
 )
 
-const usage = "usage: similaire-harvest check|snapshot|verify [flags]"
+const usage = "usage: similaire-harvest collect|check|snapshot|verify [flags]"
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
@@ -27,6 +27,8 @@ func run(args []string, out io.Writer) error {
 		return errors.New(usage)
 	}
 	switch args[0] {
+	case "collect":
+		return collectCmd(args[1:], out)
 	case "check":
 		return check(args[1:], out)
 	case "snapshot":

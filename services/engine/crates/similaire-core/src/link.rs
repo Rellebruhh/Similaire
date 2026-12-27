@@ -364,7 +364,7 @@ mod tests {
     fn links_that_the_harvester_writes_have_the_host_that_it_says() {
         let cases: serde_json::Value =
             serde_json::from_str(include_str!("../../../../../fixtures/links.json")).unwrap();
-        let mut checked = 0;
+        let (mut checked, mut repos) = (0, 0);
         for case in cases.as_array().unwrap() {
             let Some(link) = case["link"].as_str() else {
                 continue;
@@ -373,9 +373,50 @@ mod tests {
             let read = parse_link(link, &[]).unwrap_or_else(|_| panic!("the gate refuses {link}"));
             assert_eq!(read.host, host, "{link}");
             assert!(read.href.starts_with("https://"), "{link}");
+            // The key of a GitHub repo: the harvester looks up exactly the repos that the gate keys by.
+            let repo = case["repo"].as_str();
+            if read.host == "github.com" {
+                match repo {
+                    Some(repo) => assert_eq!(read.key, repo, "{link}"),
+                    None => assert!(
+                        !askable_github_key(&read.key),
+                        "{link}: the gate keys it as a repo that GitHub can be asked for, the harvester does not"
+                    ),
+                }
+                repos += usize::from(repo.is_some());
+            } else {
+                assert_eq!(repo, None, "{link}");
+            }
             checked += 1;
         }
         assert!(checked >= 20, "only {checked} links in the fixture");
+        assert!(repos >= 15, "only {repos} repos in the fixture");
+    }
+
+    /// A key that GitHub can be asked about: `github.com/owner/repo` in lower case, an owner of letters, digits and
+    /// hyphens that does not start with one (39 at most), a repo of letters, digits, dots, underscores and hyphens
+    /// (100 at most) that is not `.` or `..`. The harvester has the same rule (`AskableKey`).
+    fn askable_github_key(key: &str) -> bool {
+        let Some(rest) = key.strip_prefix("github.com/") else {
+            return false;
+        };
+        let Some((owner, repo)) = rest.split_once('/') else {
+            return false;
+        };
+        let owner_ok = !owner.is_empty()
+            && owner.len() <= 39
+            && !owner.starts_with('-')
+            && owner
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        let repo_ok = !repo.is_empty()
+            && repo.len() <= 100
+            && repo != "."
+            && repo != ".."
+            && repo.chars().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.' | '_')
+            });
+        owner_ok && repo_ok
     }
 
     #[test]

@@ -62,6 +62,15 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
+      # The tests of the collect command give the real gate the folder that collect wrote, so the gate is built first.
+      - name: install the Rust toolchain from rust-toolchain.toml
+        working-directory: services/engine
+        run: rustup toolchain install
+      - name: build the gate
+        working-directory: services/engine
+        run: cargo build --locked -p similaire-gate
       - run: go test -race ./...
+        env:
+          SIMILAIRE_GATE: ${{ github.workspace }}/services/engine/target/debug/similaire-gate
       - name: known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

@@ -89,6 +89,7 @@ type Limits struct {
 	ForgetWaitingAfterDays int      `json:"forget_waiting_after_days"`
 	PagesPerSitePerRun     int      `json:"pages_per_site_per_run"`
 	PageIntervalSeconds    int      `json:"page_interval_seconds"`
+	MinutesPerSource       int      `json:"minutes_per_source"` // how long collect lets one source read
 	PageRefreshDays        int      `json:"page_refresh_days"`
 	MaxNameChars           int      `json:"max_name_chars"`
 	MaxTaglineChars        int      `json:"max_tagline_chars"`

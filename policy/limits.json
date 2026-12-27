@@ -12,6 +12,7 @@
   "forget_waiting_after_days": 21,
   "pages_per_site_per_run": 3000,
   "page_interval_seconds": 1,
+  "minutes_per_source": 75,
   "page_refresh_days": 90,
   "max_name_chars": 80,
   "max_tagline_chars": 200,
