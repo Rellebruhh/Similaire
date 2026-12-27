@@ -46,6 +46,7 @@ type lastCatalog struct {
 	hosts    []string // links, as written
 	repoKeys []string // askable keys, sorted
 	keys     map[string]bool
+	exists   bool // there is a last catalog: the first run has none
 }
 
 func (l lastCatalog) has(key string) bool { return l.keys[key] }
@@ -63,6 +64,7 @@ func readLastCatalog(path string) (lastCatalog, error) {
 		return last, fmt.Errorf("previous/catalog.ndjson: %w", err)
 	}
 	defer f.Close()
+	last.exists = true
 	dec := json.NewDecoder(bufio.NewReaderSize(f, 1<<20))
 	seen := map[string]bool{}
 	for n := 1; ; n++ {

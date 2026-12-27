@@ -174,6 +174,79 @@ func TestTooManyUnreadReposStopTheRun(t *testing.T) {
 	}
 }
 
+// lastCatalogOf writes work/previous/catalog.ndjson with n apps whose repos are last00/repo, last01/repo and so on.
+func lastCatalogOf(t *testing.T, work string, n int) {
+	t.Helper()
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		repo := fmt.Sprintf("github.com/last%02d/repo", i)
+		fmt.Fprintf(&b, `{"key":%q,"url":"https://%s","repo_url":"https://%s"}`+"\n", repo, repo, repo)
+	}
+	writeFile(t, filepath.Join(work, "previous", "catalog.ndjson"), b.String())
+}
+
+// strangersWorld is a world whose listings name nStrangers repos that the last catalog does not have, and the nLast repos
+// that it has.
+func strangersWorld(t *testing.T, nStrangers, nLast int) *world {
+	t.Helper()
+	w := newWorld(t)
+	w.brew = []map[string]any{cask("alpha", "Alpha", "https://alpha.example/")}
+	for i := 0; i < nStrangers; i++ {
+		repo := fmt.Sprintf("stranger%04d/repo", i)
+		w.brew = append(w.brew, cask(fmt.Sprintf("stranger%04d", i), fmt.Sprintf("Stranger %d", i), "https://github.com/"+repo))
+		w.repos[repo] = repoRecord(repo)
+	}
+	for i := 0; i < nLast; i++ {
+		repo := fmt.Sprintf("last%02d/repo", i)
+		w.repos[repo] = repoRecord(repo)
+	}
+	return w
+}
+
+// Listings are text from strangers: whoever makes listings that name thousands of repos that GitHub hides from us must not
+// be able to stop the run (final review, Important 2). Only the repos of the last catalog count for the ratio, and the
+// others are held as unread, as before.
+func TestUnreadReposThatOnlyListingsNameDoNotStopTheRun(t *testing.T) {
+	w := strangersWorld(t, 2000, 20)
+	for i := 0; i < 2000; i++ {
+		w.repoErr[fmt.Sprintf("stranger%04d/repo", i)] = "FORBIDDEN"
+	}
+	work := t.TempDir()
+	lastCatalogOf(t, work, 20)
+	o := w.run(basic(t), work, nil)
+	if o.err != nil {
+		t.Fatalf("2,000 repos that only listings name stopped the run: %v\n%.500s", o.err, o.out)
+	}
+	if n := len(lines(o.file(t, "unread_keys.txt"))); n != 2000 {
+		t.Errorf("%d unread keys, want 2000: the gate holds them", n)
+	}
+	if !strings.Contains(o.out, "2000 unread") {
+		t.Errorf("standard output:\n%.800s", o.out)
+	}
+}
+
+// ... and the repos of the last catalog still do: a token that is broken hides those too.
+func TestUnreadReposOfTheLastCatalogStopTheRunWhateverTheListingsName(t *testing.T) {
+	w := strangersWorld(t, 2000, 20)
+	for _, i := range []string{"01", "02", "03"} { // 3 of 20 are more than a tenth
+		w.repoErr["last"+i+"/repo"] = "FORBIDDEN"
+	}
+	work := t.TempDir()
+	lastCatalogOf(t, work, 20)
+	o := w.run(basic(t), work, nil)
+	if o.err == nil || !strings.Contains(o.err.Error(), "unread") || !strings.Contains(o.err.Error(), "3 of 20") {
+		t.Fatalf("error: %v", o.err)
+	}
+	if o.has("candidates.ndjson") {
+		t.Error("files were written")
+	}
+	// Two of 20 are not more than a tenth.
+	delete(w.repoErr, "last03/repo")
+	if o := w.run(basic(t), work, nil); o.err != nil {
+		t.Errorf("2 of 20: %v", o.err)
+	}
+}
+
 func dnsWorld(t *testing.T, n int) *world {
 	w := newWorld(t)
 	w.brew = []map[string]any{cask("alpha", "Alpha", "https://alpha.example/")}
