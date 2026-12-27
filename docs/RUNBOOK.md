@@ -117,3 +117,19 @@ Worked when `gh workflow list --all` shows `harvest` as `disabled_manually`. The
 **A run on another branch** collects and checks, but neither saves the state nor publishes. Use it to try a change to `policy/` or the code.
 
 **On this machine** `GITHUB_TOKEN=$(gh auth token) make harvest` does the whole job into `work/` and `dist/` without URLhaus, about 80 minutes (it reads every source, as the first run does). It can't publish. `POLICY=`, `WORK=` and `DIST=` change the folders.
+
+## Changing the workflow
+
+`make check` holds the rules that keep the daily run safe. Three steps are pinned by checksum in `scripts/check_harvest.sh`, because they decide whether the run remembers the takedowns: **Plan the run**, **Get the last catalog** and **Stop without the state**. To change one, copy its script to a file, put a fake `gh` in front of the real one in `PATH`, and try these cases:
+
+| Run | Has to |
+|---|---|
+| `bootstrap`, and any release has a tag that starts with `catalog-` | stop |
+| `bootstrap`, and GitHub doesn't list the releases | stop |
+| `bootstrap`, and there are no releases, or only others | go on without a catalog |
+| daily, and there is no release, or the latest is not a catalog | stop |
+| daily, and a signature is missing, or a file doesn't match its checksum | stop |
+| daily on `main`, and no state was restored | stop, unless `big_change` is on |
+| any run on another branch | save nothing and publish nothing |
+
+Then write the new checksum, which `make check` prints, into the script. The change of the checksum is what tells a reviewer to look twice.

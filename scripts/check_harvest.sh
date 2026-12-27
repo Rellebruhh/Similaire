@@ -6,6 +6,27 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 file=${1:-.github/workflows/harvest.yml}
+bad=0
+
+# Three steps decide what a run starts from: the right branch, the last catalog with its takedowns, and the saved state.
+# No rule about their text can tell whether they still work after an edit (`|| true` is enough to break one), so they
+# are pinned. Whoever changes one tries the cases in docs/RUNBOOK.md ("Changing the workflow") and writes the new
+# checksum here, where a reviewer sees it. Comments don't count.
+pinned() {
+  local got
+  got=$(awk -v first="      - name: $1" '
+    $0 == first { on = 1; print; next }
+    on && (/^      - / || /^  [a-z]/) { exit }
+    on && !/^ *#/ && /[^ ]/ { print }
+  ' "$file" | sha256sum | cut -d' ' -f1)
+  if [ "$got" != "$2" ]; then
+    echo "ERROR: the step \"$1\" was changed or is missing (its checksum is $got)" >&2
+    bad=1
+  fi
+}
+pinned "Plan the run" c2a31c98d2dc637d2b095bc329caa45fe0cf69e2b0a67167385d6980c5def04c
+pinned "Get the last catalog" acc543f88a35740ac8188ebf974fb33c0123193eb898e3b6b0a80a41e50a07a5
+pinned "Stop without the state" f70869a8063b5a6d6439607cd1d8b921485485ac6adfae7747f146f1689b8af2
 
 awk '
   function fail(msg) { printf "ERROR: %s (line %d)\n", msg, NR > "/dev/stderr"; bad = 1 }
@@ -19,6 +40,10 @@ awk '
     if ((step_kind == "cache-restore" || step_kind == "cache-save") && !step_main) fail_at(step_line, "the state is restored or saved without steps.plan.outputs.main == true")
   }
   function fail_at(line, msg) { printf "ERROR: %s (step at line %d)\n", msg, line > "/dev/stderr"; bad = 1 }
+  # only the clock and a maintainer start it: any other trigger would run it with the secret for somebody else
+  /^on:/ { in_on = 1; if ($0 !~ /^on: *$/) fail("the triggers must be written as a block") ; next }
+  in_on && /^[a-z]/ { in_on = 0 }
+  in_on && /^  [a-z_]+:/ && $1 != "schedule:" && $1 != "workflow_dispatch:" { fail("a trigger other than schedule and workflow_dispatch: " $1) }
   /^jobs:/ { in_jobs = 1 }
   in_jobs && /^  [a-z-]+:/ { end_step(); step_kind = ""; job = $1; sub(/:$/, "", job); step = ""; sname = ""; in_run = 0; rel = 0; in_path = 0 }
   /^      - / {
@@ -94,10 +119,11 @@ awk '
     if (environment["publish"] != "catalog") miss("the publish job must run in the environment catalog")
     if ("harvest" in environment) miss("the harvest job must not run in the environment of the release")
     if (!publish_go || publish_cache != "false") miss("the publish job must set up Go with cache: false")
-    if (publish_if !~ /github\.ref == .refs\/heads\/main./) miss("the if of the publish job must hold github.ref == refs/heads/main")
+    if (publish_if !~ /^    if: github\.ref == .refs\/heads\/main. && \(github\.event_name == .schedule. \|\| inputs\.publish\) *$/) miss("the publish job must run only on main, by the clock or with the input publish")
     if (!attested) miss("the last catalog is not checked with gh attestation verify")
     if (!main_from_ref) miss("the plan step must decide main from the ref (refs/heads/main)")
     exit bad
   }
-' "$file"
+' "$file" || bad=1
+if [ "$bad" != 0 ]; then exit 1; fi
 echo "The harvest workflow keeps its rules."
