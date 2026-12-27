@@ -31,6 +31,8 @@ struct Report<'a> {
     reasons: BTreeMap<Reason, usize>,
     doubted: Vec<DoubtReport<'a>>,
     skipped: &'a [Skipped],
+    /// Repos whose stars look bought, sorted. The search counts for nothing for them, so no other list names them.
+    bought_stars: &'a [String],
     left_apps: Vec<LeftApp<'a>>,
     held: Vec<HeldApp<'a>>,
 }
@@ -114,6 +116,7 @@ pub fn report_text(
             })
             .collect(),
         skipped,
+        bought_stars: &outcome.bought_stars,
         left_apps: outcome
             .left
             .iter()
@@ -146,6 +149,8 @@ pub fn summary(outcome: &Outcome, previous: usize, skipped: usize) -> String {
     let _ = writeln!(text, "left {}", outcome.left.len());
     let _ = writeln!(text, "waiting {}", waiting_count(outcome));
     let _ = writeln!(text, "delisted {}", outcome.delisted.len());
+    // A number only: the log is public and these are repos that nobody has cleared.
+    let _ = writeln!(text, "bought_stars {}", outcome.bought_stars.len());
     let _ = writeln!(text, "skipped {skipped}");
     for (name, c) in &outcome.sources {
         let _ = writeln!(

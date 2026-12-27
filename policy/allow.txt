@@ -6,3 +6,12 @@
 # Only a line with a date clears `delisted`, the hold that remembers an app taken down earlier, and only takedowns
 # from that day or before. An app that was cleared once and is taken down again later stays down until someone looks
 # again and writes a newer date. A line without a date never clears a takedown, so a takedown never needs a line removed.
+
+# Cleared by the architect on 2026-12-27: honest apps that were held for a word in their text (crack, keygen, mev bot)
+# and have nothing to do with what the word is used for elsewhere.
+open-vsx.org/extension/AykutSarac/jsoncrack-vscode 2026-12-27
+open-vsx.org/extension/buvan/sql-crack 2026-12-27
+github.com/stellarsand/iyps 2026-12-27
+keygen.sh 2026-12-27
+github.com/matnoel/easyfea 2026-12-27
+github.com/ethpandaops/ethereum-package 2026-12-27

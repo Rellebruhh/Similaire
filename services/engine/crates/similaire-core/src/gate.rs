@@ -586,8 +586,8 @@ fn build_entry(
         .map(|t| clean_line(t, max_tagline))
         .filter(|t| !t.is_empty());
 
-    // Only the lead and the repo's own record may name the homepage, the licence and the repo. Anyone else could send
-    // visitors to a site of their own.
+    // Only the lead and the repo's own record may name the homepage and the repo, and only a speaker may name the
+    // licence. Anyone else could send visitors to a site of their own.
     let record = speakers.iter().find(|l| l.c.source == GITHUB_SOURCE);
     let (homepage, repo): (Option<&Link>, Option<&Link>) = if speakers.is_empty() {
         (None, lead.repo.as_ref())
@@ -610,7 +610,11 @@ fn build_entry(
             .and_then(|x| policy.open_license(x))
             .map(str::to_owned)
     };
-    let license = license_of(lead).or_else(|| record.and_then(|r| license_of(r)));
+    // The lead's own licence, else what the repo itself says, else the first other speaker's (the order of trust) that
+    // names an open one: Homebrew leads for most apps and names none, and a reviewed store often does.
+    let license = license_of(lead)
+        .or_else(|| record.and_then(|r| license_of(r)))
+        .or_else(|| speakers.iter().find_map(|l| license_of(l)));
 
     let topics = topics_of(lead, speakers);
     let max_tags = policy.limits.max_tags.min(SCHEMA_MAX_TAGS);

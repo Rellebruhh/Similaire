@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::bought::bought_stars;
 use crate::gate::{Judged, Known, Reason, candidate_key, entry_id, judge};
 use crate::link::parse_link;
 use crate::policy::Policy;
@@ -111,6 +112,9 @@ pub struct Outcome {
     pub sources: BTreeMap<String, SourceCount>,
     /// How many held apps have each reason.
     pub reasons: BTreeMap<Reason, usize>,
+    /// The repos whose stars look bought (`bought::bought_stars`), sorted. The GitHub search counts for nothing for
+    /// them. They are not held, since they were never listed, so this is the only place that names them.
+    pub bought_stars: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -151,6 +155,9 @@ enum Standing {
     Dropped,
     /// It is not in the policy any more.
     Removed,
+    /// It is the GitHub search, and the stars of the repo look bought: the search counts for nothing. The app leaves
+    /// without a word and is not remembered, unlike an app that no source lists any more.
+    Bought,
 }
 
 impl Standing {
@@ -228,12 +235,18 @@ struct Named<'a> {
     pages: HashSet<(&'a str, &'a str)>,
     /// The sources that list the app on any page. The `github` source also counts when it is only a lookup.
     sources: HashSet<(&'a str, &'a str)>,
+    /// The repos whose stars look bought, as `github.com/owner/repo`.
+    bought: &'a BTreeSet<String>,
 }
 
-fn named_today(keyed: &BTreeMap<String, Vec<Candidate>>) -> Named<'_> {
+fn named_today<'a>(
+    keyed: &'a BTreeMap<String, Vec<Candidate>>,
+    bought: &'a BTreeSet<String>,
+) -> Named<'a> {
     let mut named = Named {
         pages: HashSet::new(),
         sources: HashSet::new(),
+        bought,
     };
     for (key, group) in keyed {
         for c in group {
@@ -271,6 +284,11 @@ fn standings(
                 return Standing::Dropped;
             }
             let kind = source.kind.as_str();
+            // The search is what the stars were the ticket for. A lookup of the repo still counts as one, but the
+            // stored page of the search is not named by it.
+            if kind == GITHUB_SOURCE && named.bought.contains(base_key(key)) {
+                return Standing::Bought;
+            }
             let believed = policy.is_complete(kind) && answered.contains(kind);
             let in_full = kind == GITHUB_SOURCE || (believed && !doubted.contains(kind));
             if named.pages.contains(&(key, source.url.as_str()))
@@ -426,7 +444,7 @@ impl Stored<'_> {
             .any(|(source, state)| {
                 gone_pages.contains(&source.url)
                     || match state {
-                        Standing::Removed => true,
+                        Standing::Removed | Standing::Bought => true,
                         Standing::Dropped => policy.is_reviewed(&source.kind),
                         Standing::Named | Standing::Silent => false,
                     }
@@ -662,6 +680,48 @@ fn is_refused(key: &str, policy: &Policy) -> bool {
         .is_err()
 }
 
+/// The records of the search for repos whose stars look bought become what a lookup is: they still say what the repo
+/// is, and the age and owner rules still read them, but they list nothing.
+fn demote_bought(
+    candidates: Vec<Candidate>,
+    bought: &BTreeSet<String>,
+    policy: &Policy,
+) -> Vec<Candidate> {
+    if bought.is_empty() {
+        return candidates;
+    }
+    candidates
+        .into_iter()
+        .map(|c| {
+            let is_bought = c.source == GITHUB_SOURCE
+                && candidate_key(&c, policy).is_some_and(|key| bought.contains(base_key(&key)));
+            Candidate {
+                lookup: c.lookup || is_bought,
+                ..c
+            }
+        })
+        .collect()
+}
+
+/// A repo that waited for its thirty days and now has bought stars is not remembered, unless another source lists it.
+fn forget_bought(
+    mut waiting: BTreeMap<String, Waiting>,
+    candidates: &[Candidate],
+    bought: &BTreeSet<String>,
+    policy: &Policy,
+) -> BTreeMap<String, Waiting> {
+    if bought.is_empty() {
+        return waiting;
+    }
+    let listed: HashSet<String> = candidates
+        .iter()
+        .filter(|c| !c.lookup)
+        .filter_map(|c| candidate_key(c, policy))
+        .collect();
+    waiting.retain(|key, _| !bought.contains(base_key(key)) || listed.contains(key));
+    waiting
+}
+
 /// A stored repo has to be looked up again today, or be known to be gone. Otherwise our own collector didn't finish, and
 /// a missing answer must not be read as a deleted app.
 fn check_refreshed(
@@ -849,10 +909,11 @@ fn stored_standings<'a>(
     keyed: &BTreeMap<String, Vec<Candidate>>,
     policy: &Policy,
     run: (&BTreeSet<String>, &BTreeSet<String>),
+    bought: &BTreeSet<String>,
     big_change: bool,
 ) -> (BTreeMap<&'a str, Stored<'a>>, BTreeMap<String, Doubt>) {
     let (answered, gone_pages) = run;
-    let named = named_today(keyed);
+    let named = named_today(keyed, bought);
     let doubts = if big_change {
         BTreeMap::new()
     } else {
@@ -1073,6 +1134,11 @@ pub fn build(
     for line in &delisted {
         threats.add_delisted(&line.key, line.since);
     }
+    // The stars of some repos look bought: the search counts for nothing for them, as if it had never listed them.
+    let in_catalog: BTreeSet<String> = previous.iter().map(|e| e.key.clone()).collect();
+    let bought = bought_stars(&candidates, policy, now, &in_catalog);
+    let candidates = demote_bought(candidates, &bought, policy);
+    let waiting = forget_bought(waiting, &candidates, &bought, policy);
 
     let mut sources: BTreeMap<String, SourceCount> = policy
         .sources
@@ -1090,6 +1156,7 @@ pub fn build(
         &today.keyed,
         policy,
         (&answered, &gone_pages),
+        &bought,
         big_change,
     );
     let cx = Context {
@@ -1156,5 +1223,6 @@ pub fn build(
         new,
         sources,
         reasons,
+        bought_stars: bought.into_iter().collect(),
     })
 }

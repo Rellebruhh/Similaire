@@ -89,7 +89,7 @@ fn known(case: &Case) -> Known {
 #[test]
 fn every_gate_case_is_decided_as_written() {
     let f = fixture();
-    assert_eq!(f.cases.len(), 88);
+    assert_eq!(f.cases.len(), 94);
     for case in &f.cases {
         let got = judge(&case.candidates, &known(case), &f.policy, &f.threats, f.now);
         assert_eq!(got.reasons, case.expect, "{}", case.name);
@@ -920,6 +920,143 @@ fn the_licence_is_the_leads_else_the_repos_own_record() {
     );
     store.license = Some("bad licence".into());
     assert_eq!(entry_json(&e, &[store, record])["license"], "MIT");
+}
+
+#[test]
+fn the_licence_comes_from_the_first_reviewed_store_that_names_an_open_one() {
+    let e = env();
+    // Homebrew leads and names no licence. Flathub and Scoop do.
+    let store = |source: &str, license: Option<&str>| {
+        let mut c = listing(source, "https://good.example/");
+        c.license = license.map(str::to_owned);
+        c
+    };
+    let licence = |candidates: &[Candidate]| {
+        let entry = entry_json(&e, candidates);
+        assert_eq!(entry["name"], "Example");
+        (entry["license"].clone(), entry["open_source"].clone())
+    };
+    let brew = store("homebrew", None);
+    let flat = store("flathub", Some("GPL-3.0-only"));
+    let scoop = store("scoop", Some("MIT"));
+    assert_eq!(
+        licence(&[brew.clone(), flat.clone()]),
+        (Value::from("GPL-3.0-only"), Value::Bool(true))
+    );
+    // The first in the order of trust wins, whatever the order of the input.
+    assert_eq!(
+        licence(&[scoop.clone(), flat.clone(), brew.clone()]).0,
+        "GPL-3.0-only"
+    );
+    // The lead's own licence is the one that stands.
+    let mut brew_with = brew.clone();
+    brew_with.license = Some("Apache-2.0".into());
+    assert_eq!(
+        licence(&[flat.clone(), brew_with, scoop.clone()]).0,
+        "Apache-2.0"
+    );
+    // A store that says something that is not an open licence is passed over.
+    let proprietary = store("flathub", Some("Freeware"));
+    assert_eq!(
+        licence(&[brew.clone(), proprietary.clone(), scoop.clone()]).0,
+        "MIT"
+    );
+    let invalid = store("flathub", Some("not valid!"));
+    assert_eq!(licence(&[brew.clone(), invalid, scoop]).0, "MIT");
+    // Nobody names one: none.
+    assert_eq!(
+        licence(&[brew.clone(), proprietary]),
+        (Value::Null, Value::Null)
+    );
+    // A page that doesn't speak for the app names one, and it isn't taken.
+    let mut stranger = homepage();
+    stranger.license = Some("MIT".into());
+    assert_eq!(
+        licence(&[brew.clone(), stranger.clone()]),
+        (Value::Null, Value::Null)
+    );
+    // The repo's own record comes before any store but the lead: what the repo itself says wins.
+    let mut record = repo("good/app");
+    record.license = Some("MIT".into());
+    let mut brew_of_repo = listing("homebrew", "https://github.com/good/app");
+    brew_of_repo.repo_url = brew_of_repo.url.take();
+    let mut flat_of_repo = brew_of_repo.clone();
+    flat_of_repo.source = "flathub".into();
+    flat_of_repo.license = Some("GPL-3.0-only".into());
+    assert_eq!(
+        entry_json(
+            &e,
+            &[brew_of_repo.clone(), flat_of_repo.clone(), record.clone()]
+        )["license"],
+        "MIT"
+    );
+    // The lead's own licence still comes first.
+    let mut lead_names = brew_of_repo.clone();
+    lead_names.license = Some("Apache-2.0".into());
+    assert_eq!(
+        entry_json(&e, &[lead_names, flat_of_repo.clone(), record.clone()])["license"],
+        "Apache-2.0"
+    );
+    // A record that names none, or none that is open, leaves it to the first store.
+    let mut silent = record.clone();
+    silent.license = None;
+    assert_eq!(
+        entry_json(&e, &[brew_of_repo.clone(), flat_of_repo.clone(), silent])["license"],
+        "GPL-3.0-only"
+    );
+    let mut closed = record.clone();
+    closed.license = Some("Proprietary".into());
+    assert_eq!(
+        entry_json(&e, &[brew_of_repo.clone(), flat_of_repo, closed])["license"],
+        "GPL-3.0-only"
+    );
+    let mut post_about_repo = listing("hackernews", "https://github.com/good/app");
+    post_about_repo.repo_url = post_about_repo.url.take();
+    post_about_repo.license = Some("GPL-3.0-only".into());
+    assert_eq!(
+        entry_json(&e, &[brew_of_repo, post_about_repo, record])["license"],
+        "MIT"
+    );
+}
+
+#[test]
+fn the_bait_of_the_first_full_run_holds_an_app() {
+    let e = env();
+    for phrase in [
+        "account checker",
+        "botnet tool",
+        "carding",
+        "cheat panel",
+        "dlc unlocker",
+        "free nitro",
+        "greenluma",
+        "hack tool",
+        "hvnc",
+        "nitro generator",
+        "otp bot",
+        "portable windows x64",
+        "pre-activated",
+        "pre-configured environment",
+        "premium unlocked",
+        "remote access trojan",
+        "roblox executor",
+        "script executor",
+        "setup guide for windows",
+        "sms bomber",
+        "stresser",
+        "trainer menu",
+        "triggerbot",
+        "undetected cheat",
+        "wifi hack",
+    ] {
+        let mut c = homepage();
+        c.tagline = Some(format!("A small app, {phrase}, for everyone"));
+        assert_eq!(
+            reasons(&e, &[c], &Known::default()),
+            set(&[Reason::LureText]),
+            "{phrase}"
+        );
+    }
 }
 
 #[test]
