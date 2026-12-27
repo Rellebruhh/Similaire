@@ -1,8 +1,10 @@
 # The daily run: collect, judge, and publish a signed catalog as a GitHub Release. Read docs/RUNBOOK.md before changing it.
 #
-# Two jobs, on purpose:
+# Three jobs, on purpose:
 #   harvest reads text from strangers and can change nothing: it has no write permission and never sees a signing key.
 #   publish can write a release and sign, and only ever handles the four files that passed `verify`.
+#   alert reads the report after the catalog is out, can change nothing either, and turns the run red when a person
+#   has to look. GitHub mails a red run and not a green one.
 # The malware list (work/threats/) stays on the runner of harvest: abuse.ch allows looking up, not publishing. It is in
 # no cache, no artifact and no log. Only work/state/ is cached, and only the four files and report.json are uploaded.
 name: harvest
@@ -27,8 +29,9 @@ on:
 
 permissions: {}
 
+# One run at a time on each branch. A try-run on a branch must not be able to cancel the daily run that waits behind it.
 concurrency:
-  group: catalog
+  group: catalog-${{ github.ref }}
   cancel-in-progress: false
 
 defaults:
@@ -38,7 +41,7 @@ defaults:
 jobs:
   harvest: # reads text from strangers, can't change anything
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 300
     permissions:
       contents: read
       attestations: read # for gh attestation verify of the last catalog
@@ -181,16 +184,17 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -o ../../bin/ ./cmd/similaire-harvest
         working-directory: services/engine
 
-      # The only step with a secret. It reads the sources, so it takes most of the time.
+      # The only step with a secret. It reads the sources, so it takes most of the time: the first run took 100 of 150
+      # minutes, and the catalog only grows.
       - name: Collect
         id: collect
-        timeout-minutes: 155
+        timeout-minutes: 245
         env:
           GITHUB_TOKEN: ${{ github.token }}
           URLHAUS_AUTH_KEY: ${{ secrets.URLHAUS_AUTH_KEY }}
           BOOTSTRAP: ${{ inputs.bootstrap }}
         run: |
-          args=(-policy policy -work work -timeout 150m)
+          args=(-policy policy -work work -timeout 240m)
           # The first run reads Wikidata on that day, whatever the date.
           if [ "$BOOTSTRAP" = true ]; then args+=(-all); fi
           bin/similaire-harvest collect "${args[@]}"
@@ -366,3 +370,63 @@ jobs:
             --latest \
             --title "Catalog $day" \
             --notes "The catalog of $day. No known threats on $day. Check every file against manifest.json and see docs/CONTRACT.md."
+
+  # Turns the run red, after the catalog is out, when a person has to look. It runs when harvest succeeded, whatever publish
+  # did, and also in a run that publishes nothing (a try-run on a branch: a rehearsal). It reads the report and nothing
+  # else, and says counts and source names, filtered like the summary: never a key, a name or an address.
+  alert:
+    needs: [harvest, publish]
+    if: ${{ always() && needs.harvest.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: report
+          path: dist
+
+      - name: Look at the report
+        run: |
+          report=dist/report.json
+          bad=0
+          # A source name is ours, but anything that is not a plain name is still not repeated.
+          names='def name: if type == "string" and test("^[a-z0-9][a-z0-9._-]{0,63}$") then . else "?" end;'
+
+          # 1. A store lost more of its apps than a store does in a day, and the run kept them all.
+          doubted=$(jq -r "$names"' [.doubted[]?.source | name] | unique | join(", ")' "$report")
+          if [ -n "$doubted" ]; then
+            echo "::error::Doubted sources: $doubted. Each lost more of its apps than max_source_loss_ratio allows, so the run kept all of them, and what the store took down stays listed. Look at the store. If the loss is real, run the job once with big_change. See docs/RUNBOOK.md, The run is red but a catalog was published."
+            bad=1
+          fi
+
+          # 2. A store that lists everything it has was skipped for more than 3 days, or has never answered. One bad day
+          #    needs nobody.
+          complete=$(jq -c '[.[] | select(.complete == true) | .name]' policy/sources.json)
+          quiet=$(jq -r --argjson complete "$complete" "$names"'
+            def seconds: sub("\\.[0-9]+"; "") | fromdateiso8601;
+            (try (.now | seconds) catch 99999999999) as $now
+            | [.skipped[]?
+               | select(.source as $s | $complete | index($s))
+               | select((.since | type) != "string" or (try (.since | seconds) catch 0) < $now - 259200)
+               | .source | name]
+            | unique | join(", ")' "$report")
+          if [ -n "$quiet" ]; then
+            echo "::error::Sources skipped for more than 3 days, or never read: $quiet. While a store is skipped, its apps stay listed and what it takes down is not seen. Read the reason in the log of the Collect step. See docs/RUNBOOK.md, The run is red but a catalog was published."
+            bad=1
+          fi
+
+          # 3. A takedown is remembered for good: somebody has to look whether it was right.
+          left=$(jq -r '[.left_apps[]? | select((.reasons // []) | index("threat_listed"))] | length' "$report")
+          if [ "$left" != 0 ]; then
+            echo "::error::$left apps of the last catalog left today because a threat list names them (threat_listed). A takedown is remembered for good, so somebody has to look whether the list was right. See docs/RUNBOOK.md, The run is red but a catalog was published."
+            bad=1
+          fi
+
+          if [ "$bad" != 0 ]; then exit 1; fi
+          echo "Nothing for a person to look at."

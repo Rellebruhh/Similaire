@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Rellebruhh/Similaire/services/harvester/internal/source"
 	"github.com/Rellebruhh/Similaire/services/harvester/internal/threats"
@@ -46,6 +47,7 @@ type lastCatalog struct {
 	hosts    []string // links, as written
 	repoKeys []string // askable keys, sorted
 	keys     map[string]bool
+	exists   bool // there is a last catalog: the first run has none
 }
 
 func (l lastCatalog) has(key string) bool { return l.keys[key] }
@@ -63,6 +65,7 @@ func readLastCatalog(path string) (lastCatalog, error) {
 		return last, fmt.Errorf("previous/catalog.ndjson: %w", err)
 	}
 	defer f.Close()
+	last.exists = true
 	dec := json.NewDecoder(bufio.NewReaderSize(f, 1<<20))
 	seen := map[string]bool{}
 	for n := 1; ; n++ {
@@ -173,6 +176,49 @@ func writeTemp(path string, write func(w *bufio.Writer) error) (string, error) {
 	return temp, nil
 }
 
+// lastReadFile is where collect keeps, for every source, the time of its last full reading. It is state: what a run needs
+// from the days before, so it is in work/state and not among the outputs.
+var lastReadFile = filepath.Join("state", "last_read.json")
+
+// readLastRead reads work/state/last_read.json. A file that can not be read counts as empty, and so does any entry that
+// is not a time of the past: the file only ever makes a message more precise, and it must never stop a run. What the
+// file held is never repeated.
+func readLastRead(path string, now time.Time) map[string]time.Time {
+	out := map[string]time.Time{}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return out
+	}
+	var raw map[string]string
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return out
+	}
+	for name, text := range raw {
+		t, err := time.Parse(time.RFC3339, text)
+		if err != nil || t.After(now) || t.Before(time.Unix(0, 0)) {
+			continue
+		}
+		out[name] = t.UTC().Truncate(time.Second)
+	}
+	return out
+}
+
+// updatedLastRead is the file after today: a source that was read in full today is read today, every other source of the
+// policy keeps its last day, and a source that is no longer in the policy is dropped.
+func updatedLastRead(before map[string]time.Time, results []*result, now time.Time) map[string]time.Time {
+	out := map[string]time.Time{}
+	for _, r := range results {
+		if r.status == "answered" {
+			out[r.src.Name] = now
+		} else if t, ok := before[r.src.Name]; ok {
+			out[r.src.Name] = t
+		}
+	}
+	return out
+}
+
+func timeText(t time.Time) string { return t.UTC().Truncate(time.Second).Format(time.RFC3339) }
+
 // outputs is everything the work folder gets.
 type outputs struct {
 	candidates []source.Candidate
@@ -182,6 +228,9 @@ type outputs struct {
 	goneHosts  []string
 	goneKeys   []string
 	unread     []string
+	// lastRead is what state/last_read.json held before this run, and readNow what it holds after it.
+	lastRead map[string]time.Time
+	readNow  map[string]time.Time
 }
 
 func sortedUnique(in []string) []string {
@@ -212,20 +261,25 @@ func writeJSON(w *bufio.Writer, v any) error {
 // whole are they moved into place, candidates.ndjson last: a stop in the middle leaves a folder that the gate refuses,
 // never one that is half old and half new. When anything fails, nothing of it stays.
 func writeOutputs(work string, o outputs) (err error) {
-	answered, skipped := []string{}, []struct {
+	type skippedLine struct {
 		Source string `json:"source"`
 		Reason string `json:"reason"`
-	}{}
+		// Since is the last full reading of the source, or null when there is none.
+		Since *string `json:"since"`
+	}
+	answered, skipped := []string{}, []skippedLine{}
 	var gonePages []string
 	for _, r := range o.results {
 		switch r.status {
 		case "answered":
 			answered = append(answered, r.src.Name)
 		case "skipped":
-			skipped = append(skipped, struct {
-				Source string `json:"source"`
-				Reason string `json:"reason"`
-			}{r.src.Name, r.reason})
+			line := skippedLine{Source: r.src.Name, Reason: r.reason}
+			if t, ok := o.lastRead[r.src.Name]; ok {
+				text := timeText(t)
+				line.Since = &text
+			}
+			skipped = append(skipped, line)
 		}
 		gonePages = append(gonePages, r.gone...)
 	}
@@ -256,6 +310,14 @@ func writeOutputs(work string, o outputs) (err error) {
 				}
 			}
 			return nil
+		}},
+		// Last, so that a stop in the middle never moves a day forward that no folder was made for.
+		{lastReadFile, func(w *bufio.Writer) error {
+			text := make(map[string]string, len(o.readNow))
+			for name, t := range o.readNow {
+				text[name] = timeText(t)
+			}
+			return writeJSON(w, text) // a map is written with its keys sorted
 		}},
 	}
 	var temps []string

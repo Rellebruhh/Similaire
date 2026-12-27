@@ -47,12 +47,16 @@ fn line_problem(file: &str, line: usize, problem: &'static str) -> Bad {
     }
 }
 
-/// One `{"source","reason"}` of `skipped.json`.
+/// One `{"source","reason","since"}` of `skipped.json`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Skipped {
     pub source: String,
     pub reason: String,
+    /// The last time the source was read in full, or null when there is none. It has to be there: a line without it
+    /// comes from a collector that does not know that a person must be told when a source stays quiet.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub since: Option<Timestamp>,
 }
 
 /// One line of `state/waiting.ndjson`.
@@ -268,7 +272,7 @@ fn read_sources(work: &Path, policy: &Policy) -> Result<(BTreeSet<String>, Vec<S
     }
     let file = "skipped.json";
     let mut skipped: Vec<Skipped> = serde_json::from_str(&required(work, file)?)
-        .map_err(|_| file_problem(file, "is not a list of {source, reason}"))?;
+        .map_err(|_| file_problem(file, "is not a list of {source, reason, since}"))?;
     skipped.sort();
     Ok((answered, skipped))
 }

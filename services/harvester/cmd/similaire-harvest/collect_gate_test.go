@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -37,8 +38,13 @@ type gateRun struct {
 
 func runGate(t *testing.T, policy, work string, extra ...string) gateRun {
 	t.Helper()
+	return runGateAt(t, "2026-12-25T00:00:00Z", policy, work, extra...)
+}
+
+func runGateAt(t *testing.T, now, policy, work string, extra ...string) gateRun {
+	t.Helper()
 	out := t.TempDir()
-	args := append([]string{"--policy", policy, "--work", work, "--out", out, "--now", "2026-12-25T00:00:00Z"}, extra...)
+	args := append([]string{"--policy", policy, "--work", work, "--out", out, "--now", now}, extra...)
 	cmd := exec.Command(gatePath(t), args...)
 	var buf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &buf, &buf
@@ -227,5 +233,78 @@ func TestARepoThatGitHubHidesLeavesAndComesBack(t *testing.T) {
 			t.Errorf("day %d: the app was taken down for good: %v\n%s", day+1, err, b)
 		}
 		work = g.nextDay(t, work)
+	}
+}
+
+// A launch-site page that waits since the first run, and whose link is changed before it is first read, is a new app for
+// the gate: not older than the day we first saw it, so it waits like any other (Task 13, final review, Important 1).
+func TestAWaitingLaunchSitePageWhoseLinkChangesIsTooNewForTheGate(t *testing.T) {
+	gatePath(t)
+	policy := policyDir(t, []string{"homebrew", "github", "peerpush", "hackernews"}, map[string]any{"pages_per_site_per_run": 1}, nil)
+	good, err := os.ReadFile(testdata + "launch/peerpush_page.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both pages claim 2019, which no honest new listing does, and only b is changed later.
+	claim := strings.Replace(string(good), `"datePublished":"2026-10-29T00:00:30.375Z"`, `"datePublished":"2019-05-05T00:00:00Z"`, 1)
+	if claim == string(good) {
+		t.Fatal("the saved page has no datePublished to replace")
+	}
+	honest := strings.ReplaceAll(claim, "https://modeinspect.com/?utm_source=peerpush&ref=peerpush", "https://honest.example/")
+	evil := strings.ReplaceAll(claim, "https://modeinspect.com/?utm_source=peerpush&ref=peerpush", "https://malware.example/")
+	if evil == claim {
+		t.Fatal("the saved page has no link to replace")
+	}
+
+	// Day 1 (the first run): a is read, b waits.
+	w := goodWorld(t)
+	w.peerSite(t, map[string]string{"/p/a": "2026-12-25T00:00:00Z", "/p/b": "2026-12-24T00:00:00Z"}, "/p/a", "/p/b")
+	w.site["/p/a"], w.site["/p/b"] = honest, honest
+	work := t.TempDir()
+	one := w.run(policy, work, nil)
+	if one.err != nil {
+		t.Fatal(one.err, one.out)
+	}
+	g1 := runGate(t, policy, work, "--bootstrap")
+	if g1.code != 0 {
+		t.Fatalf("day 1: the gate stopped with %d:\n%s", g1.code, g1.output)
+	}
+
+	// Later: the owner of b points the page at malware before we read it.
+	w2 := goodWorld(t)
+	w2.peerSite(t, map[string]string{"/p/a": "2026-12-25T00:00:00Z", "/p/b": "2026-12-24T00:00:00Z"}, "/p/a", "/p/b")
+	w2.site["/p/a"], w2.site["/p/b"] = honest, evil
+	next := g1.nextDay(t, work)
+	b, err := os.ReadFile(filepath.Join(work, "state", "pages", "peerpush.ndjson"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(next, "state", "pages", "peerpush.ndjson"), string(b))
+	two := w2.run(policy, next, nil)
+	if two.err != nil {
+		t.Fatal(two.err, two.out)
+	}
+	if !strings.Contains(two.file(t, "candidates.ndjson"), "malware.example") {
+		t.Fatalf("the page was not read:\n%s", two.file(t, "state/pages/peerpush.ndjson"))
+	}
+	g2 := runGateAt(t, "2027-01-05T00:00:00Z", policy, next)
+	if g2.code != 0 {
+		t.Fatalf("day 2: the gate stopped with %d:\n%s", g2.code, g2.output)
+	}
+	if strings.Contains(g2.catalog(t), "malware.example") {
+		t.Errorf("an app that has waited since the first run, and was pointed somewhere else, is published after 11 days:\n%s", g2.catalog(t))
+	}
+	var report struct {
+		Reasons map[string]int `json:"reasons"`
+	}
+	raw, err := os.ReadFile(filepath.Join(g2.out, "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Reasons["too_new"] < 1 {
+		t.Errorf("the gate did not hold the page as too_new: %v", report.Reasons)
 	}
 }

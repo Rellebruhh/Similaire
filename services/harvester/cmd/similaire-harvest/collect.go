@@ -146,6 +146,7 @@ func runCollect(args []string, out io.Writer, env collectEnv) (err error) {
 	if err != nil {
 		return err
 	}
+	before := readLastRead(filepath.Join(c.work, lastReadFile), c.now)
 
 	// The threat lists come first: a missing key or a broken list stops the run within a minute, not after hours of
 	// reading other people's sites.
@@ -199,6 +200,8 @@ func runCollect(args []string, out io.Writer, env collectEnv) (err error) {
 	}
 
 	files := outputs{
+		lastRead:   before,
+		readNow:    updatedLastRead(before, results, c.now),
 		candidates: cands,
 		results:    results,
 		lists:      res,
@@ -539,7 +542,9 @@ type lookedUp struct {
 
 // lookupRepos asks GitHub about every repo that a listing or the last catalog names and that the GitHub search did not
 // return: those are known. It stops the run when the lookup fails, and when so many repos stay unread that something is
-// wrong with the token.
+// wrong with the token. Only the repos of the last catalog count for that: a broken token hides those too, and the
+// listings, which are text from strangers, can name any number of repos that GitHub hides from us. Those are held as
+// unread by the gate, one by one. With no last catalog every repo that was asked counts.
 func (c *collection) lookupRepos(ctx context.Context, cands []source.Candidate, last lastCatalog, results []*result) (lookedUp, error) {
 	known := map[string]bool{}
 	for _, r := range results {
@@ -594,8 +599,24 @@ func (c *collection) lookupRepos(ctx context.Context, cands []source.Candidate, 
 			unread = append(unread, k)
 		}
 	}
-	if float64(len(unread)) > c.limits.MaxSourceLossRatio*float64(len(keys)) {
-		return lookedUp{}, fmt.Errorf("GitHub left %d of %d repos unread, which is more than the %g that is allowed: something is wrong with the token", len(unread), len(keys), c.limits.MaxSourceLossRatio)
+	counted, countedUnread := len(keys), len(unread)
+	if last.exists {
+		counted, countedUnread = 0, 0
+		for _, k := range keys {
+			if last.has(k) {
+				counted++
+				if !seen[k] {
+					countedUnread++
+				}
+			}
+		}
+	}
+	if float64(countedUnread) > c.limits.MaxSourceLossRatio*float64(counted) {
+		what := "repos"
+		if last.exists {
+			what = "repos of the last catalog"
+		}
+		return lookedUp{}, fmt.Errorf("GitHub left %d of %d %s unread, which is more than the %g that is allowed: something is wrong with the token", countedUnread, counted, what, c.limits.MaxSourceLossRatio)
 	}
 	// A renamed repo that the last catalog had under its old name is a repo that only a silent source may list. Its
 	// record is no lookup then: nobody lists the new address, and the app would be lost with the move.

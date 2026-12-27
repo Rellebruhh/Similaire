@@ -15,7 +15,8 @@ import (
 //
 // The rule it holds the reader to (rulings 17 to 20): when the candidate of the page has a date D and a link L, then
 // at every reading from max(D, first reading) on, the page showed the link L. Said the other way: a date is only claimed
-// for a link that was there since that date.
+// for a link that was there since that date. And (Task 13) no page is older than the first day the state knew anything
+// of the site, whatever the page says: the first run has nothing to start from but its own day.
 
 type simReading struct {
 	at   time.Time
@@ -76,12 +77,13 @@ func simulate(t *testing.T, seed int64, refresh int, honest bool) string {
 	}
 	l := lsLimits(t)
 	l.PageRefreshDays = refresh
-	const own = "2020-01-01T00:00:00Z"
+	const own = "2020-01-01T00:00:00Z" // what the page claims: older than anything the state can hold
 	links := []string{"https://a0.example/"}
 	link := links[0]
 	var episode string
 	var left, outOfMap, failPart, failLeft, down int
 	var state []Page
+	var firstKnown, firstSeen time.Time // the first day the state held a page, the first day the sitemap listed a
 	for day := 1; day <= simDays; day++ {
 		now := testNow.Add(time.Duration(day-1) * 24 * time.Hour)
 		if !honest && rng.Float64() < 0.012 {
@@ -170,7 +172,13 @@ func simulate(t *testing.T, seed int64, refresh int, honest bool) string {
 		if down > 0 {
 			s.set("/sitemap.xml", lsFile{status: 503})
 		}
+		if down == 0 && failPart != 2 && outOfMap == 0 && firstSeen.IsZero() {
+			firstSeen = now // the sitemap and the part with the page were both read
+		}
 		run := s.lsDay(now, l, state)
+		if len(run.pages) > 0 && firstKnown.IsZero() {
+			firstKnown = now
+		}
 		b, err := json.Marshal(run.pages)
 		if err != nil {
 			t.Fatal(err)
@@ -183,12 +191,16 @@ func simulate(t *testing.T, seed int64, refresh int, honest bool) string {
 		if v := page.violation(e); v != "" {
 			return fmt.Sprintf("seed %d, refresh %d, day %d: %s", seed, refresh, day, v)
 		}
+		if e != nil && e.Candidate != nil && e.Candidate.CreatedAt != nil && e.Candidate.CreatedAt.Before(firstKnown) {
+			return fmt.Sprintf("seed %d, refresh %d, day %d: the date %s is older than the first day the site was read", seed, refresh, day, dateOf(e))
+		}
 		if honest && e != nil {
 			if e.GoneSince != nil {
 				return fmt.Sprintf("seed %d, day %d: an honest page was marked gone", seed, day)
 			}
-			if e.Candidate != nil && dateOf(e) != own {
-				return fmt.Sprintf("seed %d, refresh %d, day %d: an honest page has the date %s, not its own", seed, refresh, day, dateOf(e))
+			// Its own date is 2020: it is the first day the address was seen that counts, and no other.
+			if e.Candidate != nil && dateOf(e) != firstSeen.Format(time.RFC3339) {
+				return fmt.Sprintf("seed %d, refresh %d, day %d: an honest page has the date %s, not the day it was first seen (%s)", seed, refresh, day, dateOf(e), firstSeen.Format(time.RFC3339))
 			}
 		}
 	}
