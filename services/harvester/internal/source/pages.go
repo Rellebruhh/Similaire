@@ -61,8 +61,9 @@ type Page struct {
 	// lists it as gone on every run.
 	GoneSince *time.Time `json:"gone_since,omitempty"`
 	// NotBefore is the last complete reading of the sitemap that did not have this address (or did not have it any more,
-	// for a page that was gone and came back). The page can not be older than that, whatever its author wrote. A page
-	// that waits for its turn is in the state with this and nothing else, so that it is not lost.
+	// for a page that was gone and came back), and the day we first saw it when there was none. The page can not be older
+	// than that, whatever its author wrote. A page that waits for its turn is in the state with this and nothing else,
+	// so that it is not lost.
 	NotBefore *time.Time `json:"not_before,omitempty"`
 }
 
@@ -130,6 +131,7 @@ func readPages(ctx context.Context, c *safehttp.Client, s Source, l Limits, know
 		r.ingest(p)
 	}
 	r.lineAt = r.prevComplete
+	r.upgradeOldLines()
 	if setupErr != nil {
 		return r.result(), r.goneList(), r.stats, setupErr
 	}
@@ -178,6 +180,44 @@ func fitPage(p Page, now time.Time) Page {
 	}
 	p.NotBefore = cleanTime(p.NotBefore, now)
 	return p
+}
+
+// firstSeen is the earliest time that a page can have which the state did not know before this run: the last complete
+// reading of the sitemap, which did not have it, or now when there was none (the first run, a lost state, a sitemap that
+// is never read in full). A page is never older than the first time we saw its address.
+func (r *pageRun) firstSeen() *time.Time {
+	if r.prevComplete != nil {
+		return copyTime(r.prevComplete)
+	}
+	t := r.now.UTC().Truncate(time.Second)
+	return &t
+}
+
+// upgradeOldLines gives a page of the state that has no not_before one, and raises its date to it. Such a line was
+// written before every address got a not_before on its first day. It counts from the day it was read, or from the last
+// complete reading of the sitemap when it was not read yet, or from now. It is done as soon as the state is read, so that
+// a page that is not read again today is not listed with a date that its first day would not allow.
+func (r *pageRun) upgradeOldLines() {
+	for _, p := range r.state {
+		if p.NotBefore != nil || p.GoneSince != nil {
+			continue
+		}
+		nb := cleanTime(&p.ReadAt, r.now)
+		if nb == nil {
+			nb = r.firstSeen()
+		}
+		p.NotBefore = nb
+		r.raise(p)
+	}
+}
+
+// raise lifts the date of the candidate of a page to its not_before when it is earlier. A page without a date stays
+// without one.
+func (r *pageRun) raise(p *Page) {
+	if nb := p.NotBefore; nb != nil && p.Candidate != nil && p.Candidate.CreatedAt != nil && nb.After(*p.Candidate.CreatedAt) {
+		p.Candidate.CreatedAt = copyTime(nb)
+		r.stats.Raised++
+	}
 }
 
 func (r *pageRun) name() string { return r.s.Name }
@@ -378,9 +418,9 @@ func (r *pageRun) readSitemaps(ctx context.Context) (entries []sitemapEntry, com
 	}
 	for k, e := range best {
 		if r.state[k] == nil {
-			// New to us: it is in the state from now on, and if a complete reading came before, it was not in it, so the
-			// page is not older than that reading.
-			r.state[k] = &Page{URL: e.URL, NotBefore: copyTime(r.prevComplete)}
+			// New to us: it is in the state from now on. If a complete reading came before, it was not in it, so the page
+			// is not older than that reading; without one it is not older than today.
+			r.state[k] = &Page{URL: e.URL, NotBefore: r.firstSeen()}
 			r.stats.Waiting++
 		}
 		r.lastmods[k] = e.Lastmod
@@ -605,12 +645,10 @@ func (r *pageRun) take(e sitemapEntry, reply *safehttp.Reply) {
 		return
 	}
 	c := out[0]
-	if nb := page.NotBefore; nb != nil && c.CreatedAt != nil && nb.After(*c.CreatedAt) {
-		// Whatever the page says, it was not there at the last complete reading before it appeared. A page without a date
-		// stays without one.
-		c.CreatedAt = copyTime(nb)
-		r.stats.Raised++
-	}
+	// Whatever the page says, it was not there at the last complete reading before it appeared. A page without a date
+	// stays without one.
+	page.Candidate = &c
+	r.raise(page)
 	if r.startsOver(old, c) {
 		// The link changed since the last reading, there was none to compare with, or the page was gone: an old, trusted
 		// page could have been pointed at something new. This reading has no date, and the page is not older than this
@@ -629,22 +667,18 @@ func (r *pageRun) take(e sitemapEntry, reply *safehttp.Reply) {
 		}
 	}
 	r.stats.Candidates++
-	page.Candidate = &c
 	r.state[key] = page
 }
 
-// notBefore is the earliest time a page may claim to be from. A page that is in the state keeps what it has. An address
-// that the state does not know is new: it was not in the sitemap at the last complete reading before this run. Without
-// such a reading (the first run) there is nothing to start from. A page that was gone is handled by startsOver.
+// notBefore is the earliest time a page may claim to be from. A page that is in the state keeps what it has (every page
+// of the state has one, see upgradeOldLines). An address that the state does not know, which happens for the address
+// that a page ended on, is new: it was not in the sitemap at the last complete reading before this run, or today is the
+// first day we saw it. A page that was gone is handled by startsOver.
 func (r *pageRun) notBefore(old *Page) *time.Time {
-	var nb *time.Time
-	if old != nil {
-		nb = old.NotBefore
+	if old == nil {
+		return r.firstSeen()
 	}
-	if old == nil && r.prevComplete != nil {
-		nb = r.prevComplete
-	}
-	return copyTime(nb)
+	return copyTime(old.NotBefore)
 }
 
 // startsOver says whether the page we have just read is a new page for the purpose of its age: it was gone and is back

@@ -242,6 +242,23 @@ func lsGone(path string, readDaysAgo, goneDaysAgo int) Page {
 	return p
 }
 
+// lsOldLine says that the whole sitemap was last read long ago. A page that is new to the state is then not older than
+// that, so the dates that a test gives its pages after it are their own.
+func lsOldLine() Page {
+	return Page{URL: lsURL("/sitemap.xml"), ReadAt: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)}
+}
+
+// lsUpgraded is what a line of the state without not_before becomes when the state is read: it counts from the day it was
+// read.
+func lsUpgraded(p Page) Page {
+	p = fitPage(p, testNow)
+	if p.NotBefore == nil && p.GoneSince == nil {
+		nb := p.ReadAt
+		p.NotBefore = &nb
+	}
+	return p
+}
+
 func isErr(t *testing.T, err, want error) {
 	t.Helper()
 	if !errors.Is(err, want) {
@@ -254,7 +271,7 @@ func TestPagesAreReadFromTheSitemap(t *testing.T) {
 	s.sitemap("/p/a@2026-12-01", "/p/b", "/about", "/p/c/d", "/q/e")
 	s.page("/p/a", "A", "https://a.example/", `"datePublished":"2026-01-02"`)
 	s.page("/p/b", "B", "https://b.example/")
-	got := s.run()
+	got := s.run(lsOldLine())
 	if got.err != nil {
 		t.Fatal(got.err)
 	}
@@ -290,7 +307,7 @@ func TestDateComesFromTheSitemapWhenThePageHasNone(t *testing.T) {
 	s.page("/p/a", "A", "https://a.example/")
 	s.page("/p/b", "B", "https://b.example/", `"datePublished":"not a date"`)
 	s.page("/p/c", "C", "https://c.example/", `"datePublished":"2024-01-01"`)
-	got := s.run()
+	got := s.run(lsOldLine())
 	if got.err != nil {
 		t.Fatal(got.err)
 	}
@@ -351,7 +368,7 @@ func TestNoPermissionReadsNothing(t *testing.T) {
 				t.Errorf("pages %v, want %v", got.urls(), want)
 			}
 			for _, p := range known {
-				if q := got.page(strings.TrimPrefix(p.URL, "https://"+lsHost)); !reflect.DeepEqual(*q, fitPage(p, testNow)) {
+				if q := got.page(strings.TrimPrefix(p.URL, "https://"+lsHost)); !reflect.DeepEqual(*q, lsUpgraded(p)) {
 					t.Errorf("%s changed: %+v", p.URL, *q)
 				}
 			}
@@ -1306,7 +1323,7 @@ func TestDeletedPageThatShowsTheHomePage(t *testing.T) {
 	s.set("/p/nonmatching", lsFile{to: "/p/two/levels"})
 	s.page("/p/two/levels", "Levels", "https://levels.example/")
 
-	got := s.run(lsKnown("/p/gone", 100, "https://old.example/"), lsKnown("/p/toprivate", 100, "https://keep.example/"))
+	got := s.run(lsKnown("/p/gone", 100, "https://old.example/"), lsKnown("/p/toprivate", 100, "https://keep.example/"), lsOldLine())
 	if got.err != nil {
 		t.Fatal(got.err)
 	}
@@ -1323,7 +1340,7 @@ func TestDeletedPageThatShowsTheHomePage(t *testing.T) {
 		}
 	}
 	// Another product page: it counts as that address, and the old address is gone.
-	if p := got.page("/p/new-home"); p == nil || p.Candidate == nil || p.Candidate.SourceURL != lsURL("/p/new-home") || p.Candidate.Name != "Moved" || dateOf(p) != "2020-01-01T00:00:00Z" { // an address we have never read keeps its date within ruling 17
+	if p := got.page("/p/new-home"); p == nil || p.Candidate == nil || p.Candidate.SourceURL != lsURL("/p/new-home") || p.Candidate.Name != "Moved" || dateOf(p) != "2020-01-01T00:00:00Z" { // an address that the last complete reading did not have is not older than that, and no more
 		t.Errorf("new-home: %+v", p)
 	}
 	if p := got.page("/p/moved"); p == nil || p.GoneSince == nil || p.Candidate != nil {
@@ -1490,7 +1507,7 @@ func TestPagesOnTheFourSites(t *testing.T) {
 					http.NotFound(w, r)
 				}
 			}), tc.host)
-			pages, gone, err := Pages(t.Context(), c, src, l, nil, clock.Now())
+			pages, gone, err := Pages(t.Context(), c, src, l, []Page{{URL: src.URLs[0], ReadAt: *at("2020-01-01T00:00:00Z")}}, clock.Now())
 			if err != nil || len(gone) != 0 || len(withApp(pages)) != 1 {
 				t.Fatalf("err %v, gone %v, %d pages", err, gone, len(pages))
 			}
