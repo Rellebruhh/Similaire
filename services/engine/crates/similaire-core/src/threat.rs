@@ -693,6 +693,7 @@ mod tests {
         assert!(t.is_unread("github.com/ORG/repo#tool"));
         assert!(t.is_unread("github.com/org/other"));
         assert!(!t.is_unread("github.com/org/third"));
+        assert!(!t.is_unread("github.com/org/repo2"));
         assert!(!t.is_unread("github.com"));
         // Nothing is unread unless a file says so, and unread is not gone.
         assert!(!Threats::new("", "", "", "", &policy("")).is_unread("github.com/org/repo"));

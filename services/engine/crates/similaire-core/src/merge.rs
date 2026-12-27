@@ -998,11 +998,13 @@ fn find_left(
 
 /// The apps that left and may wait, each with the day it was first seen: those that no source lists any more, and those
 /// that are held today for another reason. One day with a wrong phrase in lures.txt must not cost an undated app a
-/// month. A held `github.com/` app starts from today, because its repo may have been registered again.
+/// month. A `github.com/` app that is held, or that GitHub didn't show us today, starts from today, because its repo may
+/// have been registered again.
 fn leavers_that_wait(
     left: &[Left],
     stored: &BTreeMap<&str, Stored>,
     policy: &Policy,
+    threats: &Threats,
     gone_pages: &BTreeSet<String>,
     now: Timestamp,
 ) -> Vec<(String, Waiting)> {
@@ -1010,11 +1012,12 @@ fn leavers_that_wait(
         .filter_map(|l| stored.get(l.key.as_str()).map(|s| (l, s)))
         .filter(|(_, s)| s.may_wait(policy, gone_pages))
         .map(|(l, s)| {
-            let held_repo = !l.reasons.is_empty() && l.key.starts_with("github.com/");
+            let maybe_another_repo = l.key.starts_with("github.com/")
+                && (!l.reasons.is_empty() || threats.is_unread(&l.key));
             (
                 s.entry.key.clone(),
                 Waiting {
-                    first_seen: if held_repo {
+                    first_seen: if maybe_another_repo {
                         now
                     } else {
                         s.entry.first_seen_at
@@ -1116,7 +1119,7 @@ pub fn build(
             by_source,
         });
     }
-    let leavers = leavers_that_wait(&left, &stored, policy, &gone_pages, now);
+    let leavers = leavers_that_wait(&left, &stored, policy, &threats, &gone_pages, now);
     let waiting = update_waiting(&waiting, &decisions, leavers, policy, &takedowns.lines, now);
 
     let previous_keys: HashSet<&str> = previous.iter().map(|e| e.key.as_str()).collect();

@@ -1146,6 +1146,41 @@ fn a_stranger_cannot_take_an_old_name_through_a_repo_that_refuses_us() {
 }
 
 #[test]
+fn an_unread_repo_that_only_github_listed_does_not_keep_its_old_day() {
+    let p = policy();
+    let (mut previous, today) = fillers("homebrew", 20, 20);
+    previous.push(stored_from("github.com/x/y", "github"));
+    // The old name belongs to a stranger now, in an organization that refuses us. No store names the app.
+    let first = run(today.clone(), previous);
+    let mut day = go_with(first, &p, &unread("github.com/x/y")).unwrap();
+    assert!(!keys(&day).contains("github.com/x/y"));
+
+    // From tomorrow GitHub shows us the stranger's repo, which was created today. Once it is old enough it is listed as
+    // what it is: an app that we met today, and not one that has been in the catalog for 200 days.
+    for after in [1, 16, 32] {
+        let mut candidates = today.clone();
+        candidates.push(Candidate {
+            created_at: Some(now()),
+            ..record("x/y")
+        });
+        let next = Run {
+            candidates,
+            previous: day.entries.clone(),
+            waiting: day.waiting.clone(),
+            ..Run::default()
+        };
+        let later = now() + SignedDuration::from_secs(after * DAY);
+        day = build(next, &p, threats(&p, &Lists::default()), later).unwrap();
+        assert_eq!(
+            keys(&day).contains("github.com/x/y"),
+            after > 30,
+            "after {after} days"
+        );
+    }
+    assert_eq!(entry(&day, "github.com/x/y").first_seen_at, now());
+}
+
+#[test]
 fn a_record_of_an_unread_repo_counts_for_nothing() {
     let p = policy();
     // The repo's own record lists it, and no other source does: it leaves, though today's record is there.
