@@ -114,6 +114,8 @@ pub struct BoughtStars {
     pub star_ratio: f64,
     /// ...or by this many stars, whichever is more.
     pub stars: u64,
+    /// A repo that was created longer ago than this is neither caught nor counted.
+    pub max_age_days: u32,
 }
 
 /// One entry of `policy/sources.json`. The other fields belong to the collector.
@@ -354,6 +356,7 @@ impl Policy {
             ("owners", bought.owners > 0),
             ("star_ratio", bought.star_ratio > 0.0),
             ("stars", bought.stars > 0),
+            ("max_age_days", bought.max_age_days > 0),
         ] {
             if !above_zero {
                 return Err(PolicyError::BadBoughtStars(name));
@@ -594,7 +597,8 @@ mod tests {
                 hours: 3,
                 owners: 4,
                 star_ratio: 0.015,
-                stars: 2
+                stars: 2,
+                max_age_days: 365
             }
         );
         assert_eq!(policy.source_rank("homebrew"), Some(0));
@@ -645,11 +649,12 @@ mod tests {
 
     #[test]
     fn the_bought_stars_rule_needs_four_numbers_above_zero() {
-        let (hours, owners, ratio, stars) = (
+        let (hours, owners, ratio, stars, age) = (
             r#""hours": 3"#,
             r#""owners": 4"#,
             r#""star_ratio": 0.015"#,
             r#""stars": 2"#,
+            r#""max_age_days": 365"#,
         );
         for (old, new, field) in [
             (hours, r#""hours": 0"#, "hours"),
@@ -657,6 +662,7 @@ mod tests {
             (ratio, r#""star_ratio": 0"#, "star_ratio"),
             (ratio, r#""star_ratio": -0.5"#, "star_ratio"),
             (stars, r#""stars": 0"#, "stars"),
+            (age, r#""max_age_days": 0"#, "max_age_days"),
         ] {
             let limits = LIMITS.replace(old, new);
             assert_ne!(limits, LIMITS, "{old} is not in the file");

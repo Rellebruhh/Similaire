@@ -108,6 +108,8 @@ type BoughtStars struct {
 	Owners    int     `json:"owners"`
 	StarRatio float64 `json:"star_ratio"`
 	Stars     int     `json:"stars"`
+	// MaxAgeDays: a repo created longer ago than this is neither caught nor counted.
+	MaxAgeDays int `json:"max_age_days"`
 }
 
 // check refuses a rule that could never fire, or would fire on everything.
@@ -117,6 +119,7 @@ func (b BoughtStars) check() error {
 		ok   bool
 	}{
 		{"hours", b.Hours > 0}, {"owners", b.Owners > 0}, {"star_ratio", b.StarRatio > 0}, {"stars", b.Stars > 0},
+		{"max_age_days", b.MaxAgeDays > 0},
 	} {
 		if !f.ok {
 			return fmt.Errorf("limits.json: bought_stars.%s must be above zero", f.name)

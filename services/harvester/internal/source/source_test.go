@@ -109,7 +109,7 @@ func TestLoadReadsTheRealPolicy(t *testing.T) {
 		GitHubPushedWithinDays: 365, GitHubMaxPagesPerTopic: 5, MaxNewPerSource: 3000, MaxRemovedRatio: 0.2,
 		MaxSourceLossRatio: 0.1, ForgetWaitingAfterDays: 21, PagesPerSitePerRun: 3000, PageIntervalSeconds: 1, MinutesPerSource: 75,
 		PageRefreshDays: 90, MaxNameChars: 80, MaxTaglineChars: 200, MaxTags: 20,
-		BoughtStars: BoughtStars{Hours: 3, Owners: 4, StarRatio: 0.015, Stars: 2},
+		BoughtStars: BoughtStars{Hours: 3, Owners: 4, StarRatio: 0.015, Stars: 2, MaxAgeDays: 365},
 		SkipTopics:  []string{"awesome", "awesome-list", "tutorial", "course", "boilerplate", "template", "starter-kit", "dataset", "interview", "roadmap", "dotfiles", "jichang", "jichangtuijian"},
 	}
 	if !reflect.DeepEqual(l, want) {
@@ -181,7 +181,7 @@ func TestLoadRefusesUnknownFields(t *testing.T) {
 // The four numbers of the bought-stars rule are the gate's. The harvester only has to read them, and must not take a
 // file in which the rule can never or always fire.
 func TestLoadRefusesABoughtStarsRuleWithAZero(t *testing.T) {
-	for _, field := range []string{"hours", "owners", "star_ratio", "stars"} {
+	for _, field := range []string{"hours", "owners", "star_ratio", "stars", "max_age_days"} {
 		dir := copyPolicy(t)
 		b, _ := os.ReadFile(filepath.Join(dir, "limits.json"))
 		re := regexp.MustCompile(`("` + field + `": )[0-9.]+`)

@@ -4,11 +4,19 @@
 //! of stars. The search asks for 50 stars or more, so bought stars are the ticket into the catalog. This rule finds the
 //! repos of such a farm. It is a trust decision, so the gate makes it, from every `github` record of the day.
 //!
-//! What a stranger could do with it: take a repo out of the catalog by having three others created within hours of it
-//! and buying stars to match. That only works on repos that nobody else lists, only while the numbers match, the report
-//! names every repo caught (`bought_stars`), and a line in `allow.txt` ends it.
+//! What a stranger can still do with it: take a young repo out of the catalog, one that nobody else lists, by buying
+//! stars for three repos of other people. Any repo that the search finds will do, and it need not be theirs, as long as
+//! it was created within hours of the young repo and its stars are made to match. It lasts as long as the numbers match.
+//! It can't be done to an app that is more than `max_age_days` old, and lookups decide nothing, so naming a repo
+//! somewhere does not bring it in. The report names every repo caught (`bought_stars`), the summary of the daily run
+//! shows their number, and a line in `allow.txt` ends it.
+//!
+//! How a farm gets around the rule: repos spaced further apart than `hours`, stars spread wider than `star_ratio`, or
+//! fewer accounts at a time than `owners`. The rule catches the farms we have seen, not those that know it.
 
 use std::collections::{BTreeMap, BTreeSet};
+
+use jiff::Timestamp;
 
 use crate::gate::candidate_key;
 use crate::policy::Policy;
@@ -17,6 +25,7 @@ use crate::record::Candidate;
 /// The source whose records the rule reads.
 const GITHUB_SOURCE: &str = "github";
 const SECONDS_PER_HOUR: i64 = 3600;
+const SECONDS_PER_DAY: i64 = 86_400;
 /// `star_ratio * stars` is a decimal number written as a float, so a difference that should be exactly at the limit
 /// must not fall out because the product came to 29.999999999999996.
 const FLOAT_SLACK: f64 = 1e-9;
@@ -43,17 +52,21 @@ fn owner_of(key: &str) -> Option<&str> {
 /// or counted, and a repo without a creation date or a number of stars is nothing. A key in `allow.txt` is never
 /// caught. It still counts for its neighbours, because the numbers are what they are.
 ///
-/// Every `github` record counts, listings and lookups alike, once for each repo. When a repo has several records the
+/// Only what the GitHub search itself returned counts, for the repo that is looked at and for its neighbours: a record
+/// with `lookup` set is neither, because anybody can get other people's repos looked up. A repo that was created more
+/// than `max_age_days` before `now` is neither caught nor counted. Once for each repo: when it has several records the
 /// one with the earliest date and the fewest stars stands for it, so the answer never depends on the order.
 ///
 /// The repos are sorted by date and a window moves along them, so 30,000 records are not 30,000 times 30,000
 /// comparisons. Within a window the comparison stops as soon as enough owners are found.
-pub fn bought_stars(candidates: &[Candidate], policy: &Policy) -> BTreeSet<String> {
+pub fn bought_stars(candidates: &[Candidate], policy: &Policy, now: Timestamp) -> BTreeSet<String> {
     let min_stars = policy.limits.github_min_stars;
+    let oldest =
+        now.as_second() - i64::from(policy.limits.bought_stars.max_age_days) * SECONDS_PER_DAY;
 
     let keyed: Vec<(String, &Candidate)> = candidates
         .iter()
-        .filter(|c| c.source == GITHUB_SOURCE)
+        .filter(|c| c.source == GITHUB_SOURCE && !c.lookup)
         .filter_map(|c| candidate_key(c, policy).map(|key| (key, c)))
         .collect();
     // One record for each repo.
@@ -63,7 +76,7 @@ pub fn bought_stars(candidates: &[Candidate], policy: &Policy) -> BTreeSet<Strin
         let (Some(created), Some(stars)) = (c.created_at, c.stars) else {
             continue;
         };
-        if stars < min_stars || owner_of(key).is_none() {
+        if stars < min_stars || created.as_second() < oldest || owner_of(key).is_none() {
             continue;
         }
         let record = (created.as_second(), stars);
@@ -128,7 +141,7 @@ fn farm_repos(repos: &[Repo], policy: &Policy) -> (BTreeSet<String>, usize) {
 mod tests {
     use super::*;
     use crate::policy::PolicyFiles;
-    use jiff::{SignedDuration, Timestamp};
+    use jiff::SignedDuration;
 
     const HOUR: i64 = 3600;
 
@@ -182,8 +195,13 @@ mod tests {
             .collect()
     }
 
+    /// A hundred days after `start()`, so every repo of these tests is young.
+    fn now() -> Timestamp {
+        start() + SignedDuration::from_secs(100 * 24 * HOUR)
+    }
+
     fn found(candidates: &[Candidate]) -> Vec<String> {
-        bought_stars(candidates, &policy_with(""))
+        bought_stars(candidates, &policy_with(""), now())
             .into_iter()
             .collect()
     }
@@ -404,14 +422,14 @@ mod tests {
             repo("c/app", 0, 157),
             repo("d/app", 0, 157),
         ];
-        assert!(bought_stars(&all, &policy).contains("github.com/a/app"));
+        assert!(bought_stars(&all, &policy, now()).contains("github.com/a/app"));
         let too_far = vec![
             repo("a/app", 0, 100),
             repo("b/app", 0, 158),
             repo("c/app", 0, 158),
             repo("d/app", 0, 158),
         ];
-        assert!(!bought_stars(&too_far, &policy).contains("github.com/a/app"));
+        assert!(!bought_stars(&too_far, &policy, now()).contains("github.com/a/app"));
     }
 
     #[test]
@@ -431,26 +449,82 @@ mod tests {
     }
 
     #[test]
-    fn lookups_count_like_listings_and_a_repo_counts_once() {
-        let mut all = farm(4);
-        for r in &mut all {
+    fn a_lookup_is_neither_counted_nor_caught() {
+        // Anybody can get other people's repos looked up, so a lookup decides nothing.
+        let mut lookups = farm(4);
+        for r in &mut lookups {
             r.lookup = true;
         }
-        assert_eq!(found(&all).len(), 4);
-        // The same repo twice, as a search result and as a lookup, is one repo.
-        let mut twice = farm(3);
-        let mut again = twice[0].clone();
-        again.lookup = true;
-        twice.push(again);
-        assert!(found(&twice).is_empty());
+        assert!(found(&lookups).is_empty());
+        // Three search results and the lookup of a fourth repo are three owners.
+        let mut three = farm(3);
+        let mut fourth = repo("owner3/app", 0, 100);
+        fourth.lookup = true;
+        three.push(fourth);
+        assert!(found(&three).is_empty());
+        // Four owners, one of them only looked up: three are counted, none is caught.
+        let mut with_lookup = farm(4);
+        with_lookup[3].lookup = true;
+        assert!(found(&with_lookup).is_empty());
+        // The lookup of a repo that the search also found changes nothing, whatever it says.
+        let mut again = farm(4);
+        let mut lookup = again[0].clone();
+        lookup.lookup = true;
+        lookup.stars = Some(5000);
+        again.push(lookup);
+        assert_eq!(found(&again).len(), 4);
+    }
+
+    #[test]
+    fn a_repo_older_than_max_age_days_is_neither_counted_nor_caught() {
+        let year = 365 * 24 * HOUR;
+        let at = |age: i64| now().as_second() - start().as_second() - age;
+        // Four owners created `age` ago, all together.
+        let all = |age: i64| -> Vec<Candidate> {
+            (0..4)
+                .map(|i| {
+                    repo(
+                        &format!("owner{i}/app"),
+                        at(age) + i * 60,
+                        100 + i as u64 % 3,
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            found(&all(year)).len(),
+            4,
+            "the oldest is exactly a year old"
+        );
+        assert!(
+            found(&all(year + 1)).is_empty(),
+            "one second more and the oldest is too old: three owners are left"
+        );
+        assert!(found(&all(year * 5)).is_empty());
+        // Three young repos and an old one in the same hours: three that count, so none is caught, and the old one
+        // is not caught either.
+        let mut mixed = farm(3);
+        mixed.push(repo("old/app", at(2 * year), 100));
+        assert!(found(&mixed).is_empty());
+        // An old repo is not counted for the young either: three young and an old one created at the same time.
+        let old_at = at(2 * year);
+        let together: Vec<Candidate> = (0..4)
+            .map(|i| {
+                repo(
+                    &format!("owner{i}/app"),
+                    if i == 3 { old_at } else { old_at + i * 60 },
+                    100,
+                )
+            })
+            .collect();
+        assert!(found(&together).is_empty());
     }
 
     #[test]
     fn two_records_of_one_repo_are_judged_by_the_same_one_in_any_order() {
-        // The search saw the repo with 100 stars and the lookup a day later with 5000. The earlier date stands.
+        // The search saw the repo with 100 stars, and a day later with 5000. The earlier date stands.
         let first = repo("owner3/app", 0, 100);
-        let mut later = repo("owner3/app", 24 * HOUR, 5000);
-        later.lookup = true;
+        let later = repo("owner3/app", 24 * HOUR, 5000);
         for order in [[&first, &later], [&later, &first]] {
             let mut all = farm(3);
             all.extend(order.into_iter().cloned());
@@ -483,7 +557,7 @@ mod tests {
     fn a_key_in_allow_txt_is_exempt_with_or_without_a_day() {
         let all = farm(5);
         for allow in ["github.com/owner2/app", "github.com/owner2/app 2026-12-01"] {
-            let got: Vec<String> = bought_stars(&all, &policy_with(allow))
+            let got: Vec<String> = bought_stars(&all, &policy_with(allow), now())
                 .into_iter()
                 .collect();
             assert_eq!(got.len(), 4, "{allow}");
@@ -493,24 +567,24 @@ mod tests {
             );
         }
         // A line for a product in the repo does not clear the repo.
-        let got = bought_stars(&all, &policy_with("github.com/owner2/app#cli"));
+        let got = bought_stars(&all, &policy_with("github.com/owner2/app#cli"), now());
         assert_eq!(got.len(), 5);
     }
 
     #[test]
     fn thirty_thousand_records_are_found_without_comparing_all_with_all() {
-        // 30,000 repos over ten years, 3,000 owners with ten repos each, so there are neighbours but no farms.
+        // 30,000 repos over 300 days, 3,000 owners with ten repos each, so there are neighbours but no farms.
         let all: Vec<Candidate> = (0..30_000_i64)
             .map(|i| {
                 repo(
                     &format!("o{}/a{i}", i % 3000),
-                    i * 7919 % (3650 * 24 * HOUR),
+                    i * 7919 % (300 * 24 * HOUR),
                     50 + (i as u64 * 7919) % 3000,
                 )
             })
             .collect();
         let policy = policy_with("");
-        assert!(bought_stars(&all, &policy).len() < 30_000);
+        assert!(bought_stars(&all, &policy, now()).len() < 30_000);
         // The same repos as the rule sees them: how many comparisons were made?
         let mut repos: Vec<Repo> = Vec::new();
         let keys: Vec<String> = all

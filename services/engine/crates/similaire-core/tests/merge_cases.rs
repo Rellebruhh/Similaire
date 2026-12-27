@@ -4168,3 +4168,129 @@ fn a_farm_repo_that_waited_before_is_forgotten_at_once() {
     );
     assert_eq!(out.waiting["github.com/owner3/app"].first_seen, days_ago(5));
 }
+
+// --- what a stranger can do with the rule ------------------------------------------------------------------------------
+
+/// The repo of `farm_record(i, age)`, made `age` days ago, as the search or as a lookup returns it.
+fn neighbour(i: usize, age: i64, lookup: bool) -> Candidate {
+    Candidate {
+        lookup,
+        ..farm_record(i, age)
+    }
+}
+
+/// Today's records of a stored app (number 0) that only the search lists, and three repos of other owners that match it,
+/// as the search returns them or as lookups. Returns the stored apps and today's candidates, with fillers.
+fn victim_and_three(age: i64, neighbours_are_lookups: bool) -> (Vec<Entry>, Vec<Candidate>) {
+    let (mut previous, mut today) = fillers("homebrew", 20, 20);
+    previous.push(stored(
+        &farm_key(0),
+        &[("github", "https://github.com/owner0/app")],
+    ));
+    today.push(neighbour(0, age, false));
+    today.extend((1..4).map(|i| neighbour(i, age, neighbours_are_lookups)));
+    (previous, today)
+}
+
+#[test]
+fn an_old_app_stays_when_three_lookups_match_it() {
+    // Anybody can get other people's repos looked up, so lookups must not take an app out of the catalog.
+    let (previous, today) = victim_and_three(1500, true);
+    let out = go(run(today, previous));
+    assert!(
+        keys(&out).contains(farm_key(0).as_str()),
+        "the old app left"
+    );
+    assert!(out.bought_stars.is_empty());
+    assert!(out.left.is_empty());
+}
+
+#[test]
+fn an_old_app_stays_when_three_search_results_match_it() {
+    // Too old: an app that has been around for more than a year can't be taken out this way at all.
+    let (previous, today) = victim_and_three(1500, false);
+    let out = go(run(today, previous));
+    assert!(
+        keys(&out).contains(farm_key(0).as_str()),
+        "the old app left"
+    );
+    assert!(out.bought_stars.is_empty());
+    // Just inside a year, it is the same four repos as any farm.
+    let (previous, today) = victim_and_three(365, false);
+    let out = go(run(today, previous));
+    assert_eq!(out.bought_stars, farm_keys(4));
+    assert!(!keys(&out).contains(farm_key(0).as_str()));
+    let (previous, today) = victim_and_three(366, false);
+    let out = go(run(today, previous));
+    assert!(out.bought_stars.is_empty());
+}
+
+#[test]
+fn a_young_app_stays_when_three_lookups_match_it() {
+    let (previous, today) = victim_and_three(40, true);
+    let out = go(run(today, previous));
+    assert!(
+        keys(&out).contains(farm_key(0).as_str()),
+        "the young app left"
+    );
+    assert!(out.bought_stars.is_empty());
+}
+
+#[test]
+fn a_stored_farm_repo_that_is_denied_or_listed_still_gets_its_takedown() {
+    let (mut previous, mut today) = fillers("homebrew", 20, 20);
+    previous.push(stored(
+        &farm_key(2),
+        &[("github", "https://github.com/owner2/app")],
+    ));
+    today.extend(farm_of(4, 40));
+    let denying = policy_from(SOURCES, "", "github.com/owner2/app");
+    let out = go_with(
+        run(today.clone(), previous.clone()),
+        &denying,
+        &Lists::default(),
+    )
+    .unwrap();
+    assert_eq!(out.bought_stars.len(), 4);
+    assert_eq!(
+        out.delisted,
+        vec![delisted_line(
+            "github.com/owner2/app",
+            Reason::Denied,
+            now()
+        )]
+    );
+    let lists = Lists {
+        urls: "https://github.com/owner2/app/releases/download/v1/setup.exe",
+        ..Lists::default()
+    };
+    let out = go_with(run(today, previous), &policy(), &lists).unwrap();
+    assert_eq!(
+        out.delisted,
+        vec![delisted_line(
+            "github.com/owner2/app",
+            Reason::ThreatListed,
+            now()
+        )]
+    );
+}
+
+#[test]
+fn a_part_of_a_bought_repo_follows_the_repo() {
+    // A record of the search with a part has the key `github.com/owner0/app#cli`; the repo is the one that looks bought.
+    let mut today = farm_of(4, 40);
+    today[0].part = Some("cli".into());
+    let mut waiting = BTreeMap::new();
+    waiting.insert(
+        format!("{}#cli", farm_key(0)),
+        waiting_since(days_ago(5), days_ago(1)),
+    );
+    let out = go(Run {
+        waiting,
+        ..run(today, vec![])
+    });
+    assert_eq!(out.bought_stars, farm_keys(4));
+    assert!(out.entries.is_empty(), "{:?}", keys(&out));
+    assert!(out.held.is_empty());
+    assert!(out.waiting.is_empty(), "{:?}", out.waiting);
+}

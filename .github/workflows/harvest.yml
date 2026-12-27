@@ -245,6 +245,7 @@ jobs:
             "| left today | \(.left | count) |",
             "| waiting out the days | \(.waiting | count) |",
             "| waiting list was missing | \(.waiting_state_missing == true) |",
+            "| repos whose stars look bought | \(.bought_stars | if type == "array" then length else 0 end) |",
             "",
             "### Sources",
             "",
