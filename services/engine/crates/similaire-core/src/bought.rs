@@ -7,9 +7,13 @@
 //! What a stranger can still do with it: take a young repo out of the catalog, one that nobody else lists, by buying
 //! stars for three repos of other people. Any repo that the search finds will do, and it need not be theirs, as long as
 //! it was created within hours of the young repo and its stars are made to match. It lasts as long as the numbers match.
-//! It can't be done to an app that is more than `max_age_days` old, and lookups decide nothing, so naming a repo
-//! somewhere does not bring it in. The report names every repo caught (`bought_stars`), the summary of the daily run
-//! shows their number, and a line in `allow.txt` ends it.
+//! It can't be done to an app that is in the last catalog and more than `max_age_days` old, and lookups decide nothing,
+//! so naming a repo somewhere does not bring it in. The report names every repo caught (`bought_stars`), the summary of
+//! the daily run shows their number, and a line in `allow.txt` ends it.
+//!
+//! A farm that keeps pushing does not grow into the catalog with age: neighbours count at any age, and only an app
+//! that is already in the catalog is protected by its age. A farm that never got in stays out for as long as its
+//! numbers match.
 //!
 //! How a farm gets around the rule: repos spaced further apart than `hours`, stars spread wider than `star_ratio`, or
 //! fewer accounts at a time than `owners`. The rule catches the farms we have seen, not those that know it.
@@ -36,6 +40,8 @@ struct Repo<'a> {
     owner: &'a str,
     at: i64,
     stars: u64,
+    /// Older than `max_age_days` and in the last catalog: counted for its neighbours, never caught.
+    exempt: bool,
 }
 
 /// The first segment after `github.com/`, when a repo follows it.
@@ -53,16 +59,28 @@ fn owner_of(key: &str) -> Option<&str> {
 /// caught. It still counts for its neighbours, because the numbers are what they are.
 ///
 /// Only what the GitHub search itself returned counts, for the repo that is looked at and for its neighbours: a record
-/// with `lookup` set is neither, because anybody can get other people's repos looked up. A repo that was created more
-/// than `max_age_days` before `now` is neither caught nor counted. Once for each repo: when it has several records the
-/// one with the earliest date and the fewest stars stands for it, so the answer never depends on the order.
+/// with `lookup` set is neither, because anybody can get other people's repos looked up. Neighbours count at any age.
+/// A repo that was created more than `max_age_days` before `now` and whose app is in the last catalog (`stored`, the
+/// keys of its entries, also as `#part`) is never caught, but still counts. Once for each repo: when it has several
+/// records the one with the earliest date and the fewest stars stands for it, so the answer never depends on the
+/// order.
 ///
 /// The repos are sorted by date and a window moves along them, so 30,000 records are not 30,000 times 30,000
 /// comparisons. Within a window the comparison stops as soon as enough owners are found.
-pub fn bought_stars(candidates: &[Candidate], policy: &Policy, now: Timestamp) -> BTreeSet<String> {
+pub fn bought_stars(
+    candidates: &[Candidate],
+    policy: &Policy,
+    now: Timestamp,
+    stored: &BTreeSet<String>,
+) -> BTreeSet<String> {
     let min_stars = policy.limits.github_min_stars;
     let oldest =
         now.as_second() - i64::from(policy.limits.bought_stars.max_age_days) * SECONDS_PER_DAY;
+
+    let in_catalog: BTreeSet<&str> = stored
+        .iter()
+        .map(|key| key.split_once('#').map_or(key.as_str(), |(base, _)| base))
+        .collect();
 
     let keyed: Vec<(String, &Candidate)> = candidates
         .iter()
@@ -76,7 +94,7 @@ pub fn bought_stars(candidates: &[Candidate], policy: &Policy, now: Timestamp) -
         let (Some(created), Some(stars)) = (c.created_at, c.stars) else {
             continue;
         };
-        if stars < min_stars || created.as_second() < oldest || owner_of(key).is_none() {
+        if stars < min_stars || owner_of(key).is_none() {
             continue;
         }
         let record = (created.as_second(), stars);
@@ -93,6 +111,7 @@ pub fn bought_stars(candidates: &[Candidate], policy: &Policy, now: Timestamp) -
                 owner,
                 at,
                 stars,
+                exempt: at < oldest && in_catalog.contains(key),
             })
         })
         .collect();
@@ -115,7 +134,7 @@ fn farm_repos(repos: &[Repo], policy: &Policy) -> (BTreeSet<String>, usize) {
         while repos.get(to).is_some_and(|r| r.at <= repo.at + window) {
             to += 1;
         }
-        if policy.allows(repo.key) {
+        if repo.exempt || policy.allows(repo.key) {
             continue;
         }
         // The repo's own stars decide how far the others' may be.
@@ -201,7 +220,7 @@ mod tests {
     }
 
     fn found(candidates: &[Candidate]) -> Vec<String> {
-        bought_stars(candidates, &policy_with(""), now())
+        bought_stars(candidates, &policy_with(""), now(), &BTreeSet::new())
             .into_iter()
             .collect()
     }
@@ -422,14 +441,16 @@ mod tests {
             repo("c/app", 0, 157),
             repo("d/app", 0, 157),
         ];
-        assert!(bought_stars(&all, &policy, now()).contains("github.com/a/app"));
+        assert!(bought_stars(&all, &policy, now(), &BTreeSet::new()).contains("github.com/a/app"));
         let too_far = vec![
             repo("a/app", 0, 100),
             repo("b/app", 0, 158),
             repo("c/app", 0, 158),
             repo("d/app", 0, 158),
         ];
-        assert!(!bought_stars(&too_far, &policy, now()).contains("github.com/a/app"));
+        assert!(
+            !bought_stars(&too_far, &policy, now(), &BTreeSet::new()).contains("github.com/a/app")
+        );
     }
 
     #[test]
@@ -475,49 +496,72 @@ mod tests {
         assert_eq!(found(&again).len(), 4);
     }
 
+    /// `n` repos created `age` seconds before `now()`, a minute apart, the first one the oldest.
+    fn aged_farm(n: i64, age: i64) -> Vec<Candidate> {
+        let at = now().as_second() - start().as_second() - age;
+        (0..n)
+            .map(|i| repo(&format!("owner{i}/app"), at + i * 60, 100 + i as u64 % 3))
+            .collect()
+    }
+
+    fn found_stored(candidates: &[Candidate], stored: &[&str]) -> Vec<String> {
+        let stored: BTreeSet<String> = stored.iter().map(|k| (*k).to_owned()).collect();
+        bought_stars(candidates, &policy_with(""), now(), &stored)
+            .into_iter()
+            .collect()
+    }
+
     #[test]
-    fn a_repo_older_than_max_age_days_is_neither_counted_nor_caught() {
+    fn neighbours_count_at_any_age() {
+        // A farm that keeps pushing is a farm in its second year too, and in its fifth.
         let year = 365 * 24 * HOUR;
-        let at = |age: i64| now().as_second() - start().as_second() - age;
-        // Four owners created `age` ago, all together.
-        let all = |age: i64| -> Vec<Candidate> {
-            (0..4)
-                .map(|i| {
-                    repo(
-                        &format!("owner{i}/app"),
-                        at(age) + i * 60,
-                        100 + i as u64 % 3,
-                    )
-                })
-                .collect()
-        };
+        for age in [10 * 24 * HOUR, year, year + 1, 5 * year] {
+            assert_eq!(found(&aged_farm(4, age)).len(), 4, "{age}");
+        }
+        // Old repos count for a young one: three old ones and a young one in the same hours.
+        let mut mixed = aged_farm(3, 2 * year);
+        let young = now().as_second() - start().as_second() - 2 * year;
+        mixed.push(repo("young/app", young, 100));
+        assert_eq!(found(&mixed).len(), 4);
+    }
+
+    #[test]
+    fn only_an_old_repo_whose_app_is_in_the_last_catalog_is_exempt() {
+        let year = 365 * 24 * HOUR;
+        let stored = ["github.com/owner0/app"];
+        // Four old owners, the oldest one's app is in the catalog: it is not caught, the other three are, and it still counts.
+        let got = found_stored(&aged_farm(4, 2 * year), &stored);
+        assert_eq!(got, keys(&["owner1/app", "owner2/app", "owner3/app"]));
+        // Exactly a year old is not older than a year.
+        let got = found_stored(&aged_farm(4, year), &stored);
+        assert_eq!(got.len(), 4);
+        let got = found_stored(&aged_farm(4, year + 1), &stored);
+        assert_eq!(got.len(), 3);
+        // Young and stored: caught as before.
         assert_eq!(
-            found(&all(year)).len(),
-            4,
-            "the oldest is exactly a year old"
+            found_stored(&aged_farm(4, 10 * 24 * HOUR), &stored).len(),
+            4
         );
-        assert!(
-            found(&all(year + 1)).is_empty(),
-            "one second more and the oldest is too old: three owners are left"
+        // Old and not stored (another repo is): caught.
+        assert_eq!(
+            found_stored(&aged_farm(4, 2 * year), &["github.com/other/app"]).len(),
+            4
         );
-        assert!(found(&all(year * 5)).is_empty());
-        // Three young repos and an old one in the same hours: three that count, so none is caught, and the old one
-        // is not caught either.
-        let mut mixed = farm(3);
-        mixed.push(repo("old/app", at(2 * year), 100));
-        assert!(found(&mixed).is_empty());
-        // An old repo is not counted for the young either: three young and an old one created at the same time.
-        let old_at = at(2 * year);
-        let together: Vec<Candidate> = (0..4)
-            .map(|i| {
-                repo(
-                    &format!("owner{i}/app"),
-                    if i == 3 { old_at } else { old_at + i * 60 },
-                    100,
-                )
-            })
-            .collect();
-        assert!(found(&together).is_empty());
+        // Stored as a product of the repo: the repo is exempt.
+        let got = found_stored(&aged_farm(4, 2 * year), &["github.com/owner0/app#cli"]);
+        assert_eq!(got.len(), 3);
+        // Another repo's name that starts with the same letters is another repo.
+        let got = found_stored(&aged_farm(4, 2 * year), &["github.com/owner0/app2"]);
+        assert_eq!(got.len(), 4);
+        // An exempt repo is not caught however many neighbours it has, and a farm of four old repos that are all
+        // stored is no farm that leaves anything.
+        let all = [
+            "github.com/owner0/app",
+            "github.com/owner1/app",
+            "github.com/owner2/app",
+            "github.com/owner3/app",
+        ];
+        assert!(found_stored(&aged_farm(4, 2 * year), &all).is_empty());
     }
 
     #[test]
@@ -557,7 +601,7 @@ mod tests {
     fn a_key_in_allow_txt_is_exempt_with_or_without_a_day() {
         let all = farm(5);
         for allow in ["github.com/owner2/app", "github.com/owner2/app 2026-12-01"] {
-            let got: Vec<String> = bought_stars(&all, &policy_with(allow), now())
+            let got: Vec<String> = bought_stars(&all, &policy_with(allow), now(), &BTreeSet::new())
                 .into_iter()
                 .collect();
             assert_eq!(got.len(), 4, "{allow}");
@@ -567,7 +611,12 @@ mod tests {
             );
         }
         // A line for a product in the repo does not clear the repo.
-        let got = bought_stars(&all, &policy_with("github.com/owner2/app#cli"), now());
+        let got = bought_stars(
+            &all,
+            &policy_with("github.com/owner2/app#cli"),
+            now(),
+            &BTreeSet::new(),
+        );
         assert_eq!(got.len(), 5);
     }
 
@@ -584,7 +633,7 @@ mod tests {
             })
             .collect();
         let policy = policy_with("");
-        assert!(bought_stars(&all, &policy, now()).len() < 30_000);
+        assert!(bought_stars(&all, &policy, now(), &BTreeSet::new()).len() < 30_000);
         // The same repos as the rule sees them: how many comparisons were made?
         let mut repos: Vec<Repo> = Vec::new();
         let keys: Vec<String> = all
@@ -597,6 +646,7 @@ mod tests {
                 owner: owner_of(key).unwrap(),
                 at: c.created_at.unwrap().as_second(),
                 stars: c.stars.unwrap(),
+                exempt: false,
             });
         }
         repos.sort_by(|a, b| (a.at, a.key).cmp(&(b.at, b.key)));

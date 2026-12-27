@@ -4206,23 +4206,75 @@ fn an_old_app_stays_when_three_lookups_match_it() {
 }
 
 #[test]
-fn an_old_app_stays_when_three_search_results_match_it() {
-    // Too old: an app that has been around for more than a year can't be taken out this way at all.
+fn an_old_app_in_the_catalog_stays_when_three_search_results_match_it() {
+    // An app that is in the last catalog and more than a year old can't be taken out this way at all. The other
+    // three are caught, and the app still counts for them.
     let (previous, today) = victim_and_three(1500, false);
     let out = go(run(today, previous));
     assert!(
         keys(&out).contains(farm_key(0).as_str()),
         "the old app left"
     );
-    assert!(out.bought_stars.is_empty());
-    // Just inside a year, it is the same four repos as any farm.
+    assert_eq!(out.bought_stars, farm_keys(4)[1..].to_vec());
+    // Exactly a year is not older than a year: it is caught like a young one.
     let (previous, today) = victim_and_three(365, false);
     let out = go(run(today, previous));
     assert_eq!(out.bought_stars, farm_keys(4));
     assert!(!keys(&out).contains(farm_key(0).as_str()));
     let (previous, today) = victim_and_three(366, false);
     let out = go(run(today, previous));
-    assert!(out.bought_stars.is_empty());
+    assert_eq!(out.bought_stars, farm_keys(4)[1..].to_vec());
+    assert!(keys(&out).contains(farm_key(0).as_str()));
+}
+
+#[test]
+fn an_old_app_that_is_not_in_the_catalog_is_caught_with_three_matching_neighbours() {
+    let (_, mut today) = victim_and_three(1500, false);
+    today.retain(|c| c.stars.is_some());
+    let out = go(run(today, vec![]));
+    assert_eq!(out.bought_stars, farm_keys(4));
+    assert!(out.entries.is_empty());
+}
+
+#[test]
+fn a_farm_that_turns_a_year_old_stays_out() {
+    for age in [400, 1000] {
+        let out = go(run(farm_of(4, age), vec![]));
+        assert_eq!(out.bought_stars, farm_keys(4), "{age}");
+        assert!(out.entries.is_empty(), "{age}");
+        assert!(out.held.is_empty(), "{age}");
+    }
+}
+
+#[test]
+fn a_stored_old_app_stays_also_as_a_part() {
+    let mut product = listing("homebrew", &format!("https://{}", farm_key(0)));
+    product.repo_url = Some(format!("https://{}", farm_key(0)));
+    product.part = Some("cli".into());
+    let key = format!("{}#cli", farm_key(0));
+    let mut today = farm_of(4, 1500);
+    today.push(product);
+    let (mut previous, filler_today) = fillers("flathub", 20, 20);
+    today.extend(filler_today);
+    previous.push(stored(
+        &key,
+        &[
+            ("github", "https://github.com/owner0/app"),
+            (
+                "homebrew",
+                &page("homebrew", &format!("https://{}", farm_key(0))),
+            ),
+        ],
+    ));
+    let out = go(run(today, previous));
+    // The other three are caught, the stored app is not, and its source from the search stays.
+    assert_eq!(out.bought_stars, farm_keys(4)[1..].to_vec());
+    let kinds: Vec<&str> = entry(&out, &key)
+        .sources
+        .iter()
+        .map(|s| s.kind.as_str())
+        .collect();
+    assert!(kinds.contains(&"github"), "{kinds:?}");
 }
 
 #[test]

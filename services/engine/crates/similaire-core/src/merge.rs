@@ -1135,7 +1135,8 @@ pub fn build(
         threats.add_delisted(&line.key, line.since);
     }
     // The stars of some repos look bought: the search counts for nothing for them, as if it had never listed them.
-    let bought = bought_stars(&candidates, policy, now);
+    let in_catalog: BTreeSet<String> = previous.iter().map(|e| e.key.clone()).collect();
+    let bought = bought_stars(&candidates, policy, now, &in_catalog);
     let candidates = demote_bought(candidates, &bought, policy);
     let waiting = forget_bought(waiting, &candidates, &bought, policy);
 
