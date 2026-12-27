@@ -27,5 +27,6 @@ Staying in your own folder is what keeps us from causing each other merge confli
 ## Changing what gets listed
 
 - **Take an app down:** add its key to `policy/deny.txt`.
-- **Clear an app that was held back by mistake:** add its key to `policy/allow.txt` and say in the pull request what you checked.
+- **Clear an app that was held back by mistake:** add its key and today's date to `policy/allow.txt` and say in the pull request what you checked. An app that a threat list names today stays out all the same.
+- **Fix a wrong name:** add the page that gives it to `policy/ignored_pages.txt`. It is the first of the app's `sources`.
 - **Change a rule:** edit `policy/`, and add a case to `fixtures/gate-cases.json` that shows the difference.

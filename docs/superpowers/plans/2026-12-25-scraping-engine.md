@@ -10,6 +10,8 @@
 
 **Spec:** [docs/ARCHITECTURE.md](../../ARCHITECTURE.md) for sources, threats and decisions, `policy/` for every list and threshold, `schema/*.json` for the output, `fixtures/gate-cases.json` for what the gate must decide.
 
+> **Built.** Reviews and real runs changed some details on the way. Where this plan and the code differ, the code is right, and [ARCHITECTURE.md](../../ARCHITECTURE.md) describes how it works now. The changes that matter most are listed under [What changed while building](#what-changed-while-building).
+
 ## Global Constraints
 
 - Everything is free and needs no payment card. In Actions use `ubuntu-latest` only, because larger runners are billed even on public repos.
@@ -49,11 +51,12 @@ Tasks 1 to 3 (Rust) and 4 to 8 (Go) can run side by side. Tasks 6, 7 and 8 only 
 | `work/threats/domains.txt` | `collect` | Hosts from the domain lists, plus hosts the DNS filter blocks |
 | `work/threats/urls.txt` | `collect` | Full addresses from URLhaus |
 | `work/gone_keys.txt`, `work/gone_hosts.txt` | `collect` | Repos that no longer exist under that name, hosts that no longer resolve |
+| `work/unread_keys.txt` | `collect` | Repos that GitHub refused to show us today |
 | `work/feeds.json` | `collect` | `[{"name","entries","fetched_at"}]` for the manifest |
 | `work/previous/` | workflow | `catalog.ndjson` and `delisted.ndjson` from the last release |
 | `work/state/waiting.ndjson` | gate | `{"key","first_seen","last_seen"}` for every app still waiting out the 30 days |
 | `work/state/pages/SOURCE.ndjson` | `collect` | What each launch-site page said when it was last read |
-| `dist/` | gate, then `snapshot` | The files to publish, plus `report.json`, which stays private to maintainers |
+| `dist/` | gate, then `snapshot` | The files to publish, plus `report.json`, which isn't published |
 
 `work/state/` survives between runs in the Actions cache. If it is lost, waiting apps start over, pages are read again at the usual pace, and the next run needs `big_change`. Nothing published is lost.
 
@@ -69,6 +72,7 @@ Tasks 1 to 3 (Rust) and 4 to 8 (Go) can run side by side. Tasks 6, 7 and 8 only 
 | `created_at`, `owner_created_at`, `last_activity_at` | date or null |
 | `stars`, `hn_points`, `users` | whole number or null. `users` is installs, daily users or downloads |
 | `archived` | true or false |
+| `lookup` | true for a repo record that was only fetched because another source named the repo |
 
 ---
 
@@ -747,6 +751,21 @@ git add .github/workflows/harvest.yml docs/RUNBOOK.md Makefile && git commit -m 
 The launch sites fill up over the first days: 3,000 pages a day each means about 11 days for the largest. Apps without a date, from Wikidata and Open VSX, appear 30 days after the first run. If Wikidata is still down on that run, it shows up in `doubted` when it returns with 14,000 new apps, and needs one run with `big_change`.
 
 ---
+
+## What changed while building
+
+- **Who speaks for an app** (Tasks 2 and 3): only reviewed stores and a platform for its own pages. For every other app the page that named it first keeps naming it, so a stranger's page can't rename or redirect it.
+- **What stays down** (Task 3): threats, denied apps, deleted repos and dead websites are remembered, also for apps that were never published. A line in `policy/allow.txt` clears a takedown only with a date.
+- **New policy files:** `open_licenses.txt` says which licences make an app open source, `ignored_pages.txt` which pages count for nothing.
+- **Links** (Task 9): `collect` writes only links that both programs read the same way, and `fixtures/links.json` holds examples that both are tested with.
+- **Hosts** (Task 9): the DNS filter is tested before and during a run, and a website is only gone when a second question says so too.
+- **Renamed repos** (Tasks 5 and 9): listings that name the old address get the new one.
+- **Repos that GitHub hides** (Task 9): their apps are left out for the day, and the run goes on.
+- **GitHub search** (Task 5): it asks for names first and for the details afterwards, 50 repos at a time.
+- **MCP registry** (Task 7): paused. Popular MCP servers come through three GitHub topics instead.
+- **Launch sites** (Task 8): no page counts as older than the day we first saw it, whatever date it shows.
+- **Bought stars** (after the first full run): groups of repos with almost the same stars, created within hours of each other by different owners, count for nothing.
+- **Order of a run** (Task 9): the threat lists come first, so a missing key stops it before anybody's site is read.
 
 ## Not in this plan
 
