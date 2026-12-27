@@ -588,7 +588,18 @@ mod tests {
         real.allow = include_str!("../../../../../policy/allow.txt");
         real.deny = include_str!("../../../../../policy/deny.txt");
         real.ignored_pages = include_str!("../../../../../policy/ignored_pages.txt");
-        Policy::parse(&real).unwrap();
+        let real_policy = Policy::parse(&real).unwrap();
+        // The architect cleared these honest apps on 2026-12-27: they were held for a word in their text.
+        for key in [
+            "open-vsx.org/extension/AykutSarac/jsoncrack-vscode",
+            "open-vsx.org/extension/buvan/sql-crack",
+            "github.com/stellarsand/iyps",
+            "keygen.sh",
+            "github.com/matnoel/easyfea",
+            "github.com/ethpandaops/ethereum-package",
+        ] {
+            assert!(real_policy.allows(key), "{key}");
+        }
         let policy = Policy::parse(&files(LIMITS, SOURCES, CATEGORIES)).unwrap();
         assert_eq!(policy.limits.cooling_off_days, 30);
         assert_eq!(
