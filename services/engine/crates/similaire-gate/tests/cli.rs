@@ -1228,3 +1228,65 @@ fn the_log_never_names_an_app() {
             .contains("qwertymarker")
     );
 }
+
+// --- stars that look bought -------------------------------------------------------------------------------------------
+
+/// The repo's own record from the `github` source, created `minutes` after 2026-10-01 with `stars`.
+fn github_record(owner_repo: &str, minutes: u32, stars: u64) -> String {
+    format!(
+        r#"{{"source":"github","source_url":"https://github.com/{owner_repo}","name":"repo","tagline":"A small app","url":null,"repo_url":"https://github.com/{owner_repo}","license":"MIT","topics":[],"created_at":"2026-10-01T{:02}:{:02}:00Z","owner_created_at":"2020-01-01T00:00:00Z","last_activity_at":null,"stars":{stars},"hn_points":null,"users":null,"archived":false}}"#,
+        minutes / 60,
+        minutes % 60
+    )
+}
+
+fn add_candidates(world: &World, extra: &[String]) {
+    let mut file = world.read("work/candidates.ndjson").unwrap();
+    file.push_str(&lines(extra));
+    world.write("work/candidates.ndjson", &file);
+}
+
+#[test]
+fn the_report_names_the_repos_with_bought_stars_and_the_log_only_counts_them() {
+    let world = World::new();
+    let farm: Vec<String> = [3, 1, 4, 2]
+        .iter()
+        .map(|i| github_record(&format!("Owner{i}/app"), *i, 100 + u64::from(*i % 3)))
+        .collect();
+    add_candidates(&world, &farm);
+    let output = world.run(&[]);
+    assert_eq!(code(&output), 0, "{}", text(&output.stderr));
+
+    let report: Value = serde_json::from_str(&world.read("out/report.json").unwrap()).unwrap();
+    assert_eq!(
+        report["bought_stars"],
+        serde_json::json!([
+            "github.com/owner1/app",
+            "github.com/owner2/app",
+            "github.com/owner3/app",
+            "github.com/owner4/app"
+        ])
+    );
+    // Nothing of the four is published, held or taken down.
+    assert_eq!(report["published"], 11);
+    assert_eq!(report["sources"]["github"]["listings"], 0);
+    assert_eq!(world.read("out/delisted.ndjson").unwrap(), "");
+    // The log is public: a number, never a name.
+    let log = text(&output.stdout);
+    assert!(log.lines().any(|l| l == "bought_stars 4"), "{log}");
+    assert!(!log.to_lowercase().contains("owner"), "{log}");
+}
+
+#[test]
+fn a_run_without_a_farm_says_so() {
+    let world = World::new();
+    let output = world.run(&[]);
+    assert_eq!(code(&output), 0);
+    let report: Value = serde_json::from_str(&world.read("out/report.json").unwrap()).unwrap();
+    assert_eq!(report["bought_stars"], serde_json::json!([]));
+    assert!(
+        text(&output.stdout).lines().any(|l| l == "bought_stars 0"),
+        "{}",
+        text(&output.stdout)
+    );
+}

@@ -109,7 +109,8 @@ func TestLoadReadsTheRealPolicy(t *testing.T) {
 		GitHubPushedWithinDays: 365, GitHubMaxPagesPerTopic: 5, MaxNewPerSource: 3000, MaxRemovedRatio: 0.2,
 		MaxSourceLossRatio: 0.1, ForgetWaitingAfterDays: 21, PagesPerSitePerRun: 3000, PageIntervalSeconds: 1, MinutesPerSource: 75,
 		PageRefreshDays: 90, MaxNameChars: 80, MaxTaglineChars: 200, MaxTags: 20,
-		SkipTopics: []string{"awesome", "awesome-list", "tutorial", "course", "boilerplate", "template", "starter-kit", "dataset", "interview", "roadmap", "dotfiles"},
+		BoughtStars: BoughtStars{Hours: 3, Owners: 4, StarRatio: 0.015, Stars: 2},
+		SkipTopics:  []string{"awesome", "awesome-list", "tutorial", "course", "boilerplate", "template", "starter-kit", "dataset", "interview", "roadmap", "dotfiles"},
 	}
 	if !reflect.DeepEqual(l, want) {
 		t.Errorf("limits:\n got %+v\nwant %+v", l, want)
@@ -174,6 +175,35 @@ func TestLoadRefusesUnknownFields(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.file) {
 			t.Errorf("%s: got %v, want an error that names the file", tc.file, err)
 		}
+	}
+}
+
+// The four numbers of the bought-stars rule are the gate's. The harvester only has to read them, and must not take a
+// file in which the rule can never or always fire.
+func TestLoadRefusesABoughtStarsRuleWithAZero(t *testing.T) {
+	for _, field := range []string{"hours", "owners", "star_ratio", "stars"} {
+		dir := copyPolicy(t)
+		b, _ := os.ReadFile(filepath.Join(dir, "limits.json"))
+		re := regexp.MustCompile(`("` + field + `": )[0-9.]+`)
+		changed := re.ReplaceAllString(string(b), "${1}0")
+		if changed == string(b) {
+			t.Fatalf("%s: the test text is not in the file", field)
+		}
+		_ = os.WriteFile(filepath.Join(dir, "limits.json"), []byte(changed), 0o600)
+		_, _, err := Load(dir)
+		if err == nil || !strings.Contains(err.Error(), "bought_stars") || !strings.Contains(err.Error(), field) {
+			t.Errorf("%s: got %v, want an error that names bought_stars and the field", field, err)
+		}
+	}
+	dir := copyPolicy(t)
+	b, _ := os.ReadFile(filepath.Join(dir, "limits.json"))
+	changed := strings.Replace(string(b), `"hours": 3,`, `"hours": 3, "minutes": 5,`, 1)
+	if changed == string(b) {
+		t.Fatal("the test text is not in the file")
+	}
+	_ = os.WriteFile(filepath.Join(dir, "limits.json"), []byte(changed), 0o600)
+	if _, _, err := Load(dir); err == nil {
+		t.Error("an unknown field inside bought_stars is no error")
 	}
 }
 

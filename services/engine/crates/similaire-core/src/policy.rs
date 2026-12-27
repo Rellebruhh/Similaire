@@ -35,6 +35,8 @@ pub enum PolicyError {
         file: &'static str,
         source: serde_json::Error,
     },
+    #[error("policy/limits.json: bought_stars.{0} must be above zero")]
+    BadBoughtStars(&'static str),
     #[error("policy/sources.json: {0:?} is not a usable source name")]
     BadSourceName(String),
     #[error(
@@ -97,6 +99,21 @@ pub struct Limits {
     pub max_tagline_chars: usize,
     pub max_tags: usize,
     pub skip_topics: Vec<String>,
+    pub bought_stars: BoughtStars,
+}
+
+/// The rule for repos whose stars look bought (see `bought::bought_stars`). All four numbers must be above zero.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoughtStars {
+    /// Repos created within this many hours of each other are neighbours.
+    pub hours: u32,
+    /// How many different owners make a farm, counting the repo's own.
+    pub owners: usize,
+    /// Neighbours' stars may differ by this share of the repo's own stars...
+    pub star_ratio: f64,
+    /// ...or by this many stars, whichever is more.
+    pub stars: u64,
 }
 
 /// One entry of `policy/sources.json`. The other fields belong to the collector.
@@ -331,6 +348,17 @@ fn json<T: for<'de> Deserialize<'de>>(file: &'static str, text: &str) -> Result<
 impl Policy {
     pub fn parse(files: &PolicyFiles) -> Result<Policy, PolicyError> {
         let limits: Limits = json("limits", files.limits)?;
+        let bought = &limits.bought_stars;
+        for (name, above_zero) in [
+            ("hours", bought.hours > 0),
+            ("owners", bought.owners > 0),
+            ("star_ratio", bought.star_ratio > 0.0),
+            ("stars", bought.stars > 0),
+        ] {
+            if !above_zero {
+                return Err(PolicyError::BadBoughtStars(name));
+            }
+        }
         let sources: Vec<Source> = json("sources", files.sources)?;
         let categories: Vec<Category> = json("categories", files.categories)?;
 
@@ -560,6 +588,15 @@ mod tests {
         Policy::parse(&real).unwrap();
         let policy = Policy::parse(&files(LIMITS, SOURCES, CATEGORIES)).unwrap();
         assert_eq!(policy.limits.cooling_off_days, 30);
+        assert_eq!(
+            policy.limits.bought_stars,
+            BoughtStars {
+                hours: 3,
+                owners: 4,
+                star_ratio: 0.015,
+                stars: 2
+            }
+        );
         assert_eq!(policy.source_rank("homebrew"), Some(0));
         assert_eq!(policy.source_rank("github"), Some(7));
         assert_eq!(policy.source_rank("nobody"), None);
@@ -604,6 +641,45 @@ mod tests {
     fn an_unknown_limit_is_an_error() {
         let limits = LIMITS.replacen("{", "{ \"cooling_of_days\": 3,", 1);
         assert!(Policy::parse(&files(&limits, SOURCES, CATEGORIES)).is_err());
+    }
+
+    #[test]
+    fn the_bought_stars_rule_needs_four_numbers_above_zero() {
+        let (hours, owners, ratio, stars) = (
+            r#""hours": 3"#,
+            r#""owners": 4"#,
+            r#""star_ratio": 0.015"#,
+            r#""stars": 2"#,
+        );
+        for (old, new, field) in [
+            (hours, r#""hours": 0"#, "hours"),
+            (owners, r#""owners": 0"#, "owners"),
+            (ratio, r#""star_ratio": 0"#, "star_ratio"),
+            (ratio, r#""star_ratio": -0.5"#, "star_ratio"),
+            (stars, r#""stars": 0"#, "stars"),
+        ] {
+            let limits = LIMITS.replace(old, new);
+            assert_ne!(limits, LIMITS, "{old} is not in the file");
+            let err = Policy::parse(&files(&limits, SOURCES, CATEGORIES)).unwrap_err();
+            assert!(
+                matches!(err, PolicyError::BadBoughtStars(f) if f == field),
+                "{new}: {err}"
+            );
+        }
+        // A fifth number, a missing one and a misspelt one are errors too.
+        for limits in [
+            LIMITS.replace(hours, &format!("{hours}, \"minutes\": 5")),
+            LIMITS.replace(&format!("{owners}, "), ""),
+            LIMITS.replace("star_ratio", "star_ration"),
+        ] {
+            assert!(
+                matches!(
+                    Policy::parse(&files(&limits, SOURCES, CATEGORIES)),
+                    Err(PolicyError::Json { .. })
+                ),
+                "{limits}"
+            );
+        }
     }
 
     #[test]

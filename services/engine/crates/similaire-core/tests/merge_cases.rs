@@ -3932,3 +3932,239 @@ fn a_takedown_for_another_reason_on_a_shared_platform_is_written_on_the_first_da
         [("sites.google.com/view/a", Reason::Denied)]
     );
 }
+
+// --- stars that look bought --------------------------------------------------------------------------------------------
+
+/// The repo's record of a farm: `owner{i}/app`, made `age` days ago, a minute apart, with 100, 101, 102, 100... stars.
+fn farm_record(i: usize, age: i64) -> Candidate {
+    Candidate {
+        created_at: Some(days_ago(age) + SignedDuration::from_secs(i as i64 * 60)),
+        stars: Some(100 + i as u64 % 3),
+        ..record(&format!("owner{i}/app"))
+    }
+}
+
+fn farm_of(n: usize, age: i64) -> Vec<Candidate> {
+    (0..n).map(|i| farm_record(i, age)).collect()
+}
+
+fn farm_key(i: usize) -> String {
+    format!("github.com/owner{i}/app")
+}
+
+/// A Hacker News post about the repo of `farm_record(i, _)`.
+fn hn_post_about(i: usize) -> Candidate {
+    let mut post = listing("hackernews", &format!("https://{}", farm_key(i)));
+    post.url = None;
+    post.repo_url = Some(format!("https://{}", farm_key(i)));
+    post
+}
+
+fn farm_keys(n: usize) -> Vec<String> {
+    (0..n).map(farm_key).collect()
+}
+
+#[test]
+fn three_owners_are_no_farm_and_four_are() {
+    let three = go(run(farm_of(3, 40), vec![]));
+    assert_eq!(three.entries.len(), 3);
+    assert!(three.bought_stars.is_empty());
+    assert_eq!(three.sources["github"].listings, 3);
+
+    let four = go(run(farm_of(4, 40), vec![]));
+    assert_eq!(four.bought_stars, farm_keys(4));
+    // The search counts for nothing: nothing is listed, held, remembered or taken down.
+    assert!(four.entries.is_empty());
+    assert!(four.held.is_empty());
+    assert!(four.delisted.is_empty());
+    assert!(four.waiting.is_empty());
+    assert!(four.doubted.is_empty());
+    assert_eq!(four.sources["github"].listings, 0);
+    assert_eq!(four.sources["github"].held, 0);
+    assert_eq!(four.reasons.len(), 0);
+}
+
+#[test]
+fn the_order_of_the_input_does_not_change_the_outcome() {
+    let mut today = farm_of(6, 40);
+    today.push(hn_post_about(2));
+    let first = go(run(today.clone(), vec![]));
+    today.reverse();
+    let second = go(run(today, vec![]));
+    assert_eq!(first, second);
+    assert_eq!(first.bought_stars, farm_keys(6));
+}
+
+#[test]
+fn a_young_farm_repo_that_only_the_search_found_does_not_even_wait() {
+    // Ten days old: without the rule all four would wait for their thirty days.
+    let out = go(run(farm_of(4, 10), vec![]));
+    assert!(out.waiting.is_empty());
+    assert!(out.held.is_empty());
+    let honest = go(run(farm_of(3, 10), vec![]));
+    assert_eq!(honest.waiting.len(), 3);
+}
+
+#[test]
+fn an_app_that_hacker_news_names_goes_on_by_its_rules_without_github() {
+    let mut today = farm_of(4, 40);
+    today.push(hn_post_about(1));
+    let out = go(run(today, vec![]));
+    assert_eq!(keys(&out), BTreeSet::from(["github.com/owner1/app"]));
+    let sources: Vec<&str> = entry(&out, "github.com/owner1/app")
+        .sources
+        .iter()
+        .map(|s| s.kind.as_str())
+        .collect();
+    assert_eq!(sources, ["hackernews"]);
+    assert_eq!(out.bought_stars, farm_keys(4));
+    assert_eq!(out.sources["github"].published, 0);
+    assert_eq!(out.sources["hackernews"].published, 1);
+    // The repo's record is still what a lookup is: it vouches for the repo and the age rule is the repo's own.
+    let mut young = farm_of(4, 10);
+    young.push(hn_post_about(1));
+    let out = go(run(young, vec![]));
+    assert!(out.entries.is_empty());
+    assert_eq!(names(held(&out, "github.com/owner1/app")), [Reason::TooNew]);
+    assert_eq!(
+        out.waiting.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["github.com/owner1/app"]
+    );
+}
+
+#[test]
+fn a_stored_app_that_only_the_search_listed_leaves_without_a_word() {
+    let (mut previous, mut today) = fillers("homebrew", 20, 20);
+    previous.push(stored(
+        &farm_key(2),
+        &[("github", "https://github.com/owner2/app")],
+    ));
+    today.extend(farm_of(4, 40));
+    let out = go(run(today, previous));
+    assert!(!keys(&out).contains("github.com/owner2/app"));
+    assert_eq!(out.entries.len(), 20);
+    assert!(out.held.is_empty());
+    assert!(out.delisted.is_empty(), "{:?}", out.delisted);
+    assert!(out.waiting.is_empty(), "{:?}", out.waiting);
+    assert_eq!(out.left.len(), 1);
+    assert_eq!(out.left[0].key, "github.com/owner2/app");
+    assert!(out.left[0].reasons.is_empty());
+}
+
+#[test]
+fn a_stored_app_with_a_second_source_stays_with_that_one() {
+    let hn_page = page("hackernews", &format!("https://{}", farm_key(2)));
+    let stored_app = || {
+        stored(
+            &farm_key(2),
+            &[
+                ("github", "https://github.com/owner2/app"),
+                ("hackernews", &hn_page),
+            ],
+        )
+    };
+    let sources = |out: &Outcome| -> Vec<String> {
+        entry(out, "github.com/owner2/app")
+            .sources
+            .iter()
+            .map(|s| format!("{} {}", s.kind, s.url))
+            .collect()
+    };
+    // Hacker News names it today.
+    let mut today = farm_of(4, 40);
+    today.push(hn_post_about(2));
+    let out = go(run(today, vec![stored_app()]));
+    assert_eq!(sources(&out), [format!("hackernews {hn_page}")]);
+    // Hacker News is quiet today and speaks through the stored entry.
+    let out = go(run(farm_of(4, 40), vec![stored_app()]));
+    assert_eq!(sources(&out), [format!("hackernews {hn_page}")]);
+    assert!(out.left.is_empty());
+    assert!(out.delisted.is_empty());
+    assert!(out.waiting.is_empty());
+}
+
+#[test]
+fn a_key_in_allow_txt_is_exempt_with_or_without_a_day() {
+    for allow in ["github.com/owner1/app", "github.com/owner1/app 2026-12-01"] {
+        let p = policy_from(SOURCES, allow, "");
+        let out = go_with(run(farm_of(4, 40), vec![]), &p, &Lists::default()).unwrap();
+        assert_eq!(
+            keys(&out),
+            BTreeSet::from(["github.com/owner1/app"]),
+            "{allow}"
+        );
+        assert_eq!(
+            entry(&out, "github.com/owner1/app").sources[0].kind,
+            "github",
+            "{allow}"
+        );
+        assert_eq!(
+            out.bought_stars,
+            ["owner0", "owner2", "owner3"]
+                .iter()
+                .map(|o| format!("github.com/{o}/app"))
+                .collect::<Vec<_>>(),
+            "{allow}"
+        );
+    }
+}
+
+#[test]
+fn a_product_of_a_farm_repo_has_no_github_source_either() {
+    // A store lists `cli` of the repo. The repo's record speaks for the product only as a lookup.
+    let mut product = listing("homebrew", &format!("https://{}", farm_key(0)));
+    product.repo_url = Some(format!("https://{}", farm_key(0)));
+    product.part = Some("cli".into());
+    let key = format!("{}#cli", farm_key(0));
+    let mut today = farm_of(4, 40);
+    today.push(product);
+    let previous = || {
+        stored(
+            &key,
+            &[
+                ("github", "https://github.com/owner0/app"),
+                (
+                    "homebrew",
+                    &page("homebrew", &format!("https://{}", farm_key(0))),
+                ),
+            ],
+        )
+    };
+    let out = go(run(today.clone(), vec![previous()]));
+    let kinds: Vec<&str> = entry(&out, &key)
+        .sources
+        .iter()
+        .map(|s| s.kind.as_str())
+        .collect();
+    assert_eq!(kinds, ["homebrew"]);
+    // Nobody but the search listed the repo itself.
+    assert!(!keys(&out).contains(farm_key(0).as_str()));
+    // Stored only from the search, the product leaves too.
+    let (mut filler, mut filler_today) = fillers("flathub", 20, 20);
+    filler.push(stored(&key, &[("github", "https://github.com/owner0/app")]));
+    filler_today.extend(farm_of(4, 40));
+    let out = go(run(filler_today, filler));
+    assert!(!keys(&out).contains(key.as_str()));
+    assert!(out.delisted.is_empty());
+    assert!(out.waiting.is_empty());
+}
+
+#[test]
+fn a_farm_repo_that_waited_before_is_forgotten_at_once() {
+    let mut waiting = BTreeMap::new();
+    for i in 0..4 {
+        waiting.insert(farm_key(i), waiting_since(days_ago(5), days_ago(1)));
+    }
+    let mut today = farm_of(4, 10);
+    today.push(hn_post_about(3));
+    let out = go(Run {
+        waiting,
+        ..run(today, vec![])
+    });
+    // The one that Hacker News names goes on waiting from its first day, the others are not remembered.
+    assert_eq!(
+        out.waiting.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["github.com/owner3/app"]
+    );
+    assert_eq!(out.waiting["github.com/owner3/app"].first_seen, days_ago(5));
+}

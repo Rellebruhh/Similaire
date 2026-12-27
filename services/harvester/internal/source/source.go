@@ -95,6 +95,34 @@ type Limits struct {
 	MaxTaglineChars        int      `json:"max_tagline_chars"`
 	MaxTags                int      `json:"max_tags"`
 	SkipTopics             []string `json:"skip_topics"`
+	// BoughtStars is the gate's rule for repos whose stars look bought. Only the gate applies it. The harvester reads
+	// it so that a file with a misspelled or zero number is refused on both sides.
+	BoughtStars BoughtStars `json:"bought_stars"`
+}
+
+// BoughtStars: the stars of a repo look bought when, counting the repo itself, at least Owners different owners have
+// repos created within Hours hours before or after it whose stars differ from its own by at most StarRatio of its
+// stars, or by at most Stars, whichever is more.
+type BoughtStars struct {
+	Hours     int     `json:"hours"`
+	Owners    int     `json:"owners"`
+	StarRatio float64 `json:"star_ratio"`
+	Stars     int     `json:"stars"`
+}
+
+// check refuses a rule that could never fire, or would fire on everything.
+func (b BoughtStars) check() error {
+	for _, f := range []struct {
+		name string
+		ok   bool
+	}{
+		{"hours", b.Hours > 0}, {"owners", b.Owners > 0}, {"star_ratio", b.StarRatio > 0}, {"stars", b.Stars > 0},
+	} {
+		if !f.ok {
+			return fmt.Errorf("limits.json: bought_stars.%s must be above zero", f.name)
+		}
+	}
+	return nil
 }
 
 // Reader reads one source. It returns an error when it finds nothing, so that a changed format shows up as a failed
@@ -117,6 +145,9 @@ func Load(policyDir string) ([]Source, Limits, error) {
 	}
 	var l Limits
 	if err := readStrict(filepath.Join(policyDir, "limits.json"), &l); err != nil {
+		return nil, Limits{}, err
+	}
+	if err := l.BoughtStars.check(); err != nil {
 		return nil, Limits{}, err
 	}
 	return sources, l, nil
