@@ -29,8 +29,9 @@ on:
 
 permissions: {}
 
+# One run at a time on each branch. A try-run on a branch must not be able to cancel the daily run that waits behind it.
 concurrency:
-  group: catalog
+  group: catalog-${{ github.ref }}
   cancel-in-progress: false
 
 defaults:
@@ -40,7 +41,7 @@ defaults:
 jobs:
   harvest: # reads text from strangers, can't change anything
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 300
     permissions:
       contents: read
       attestations: read # for gh attestation verify of the last catalog
@@ -183,16 +184,17 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -o ../../bin/ ./cmd/similaire-harvest
         working-directory: services/engine
 
-      # The only step with a secret. It reads the sources, so it takes most of the time.
+      # The only step with a secret. It reads the sources, so it takes most of the time: the first run took 100 of 150
+      # minutes, and the catalog only grows.
       - name: Collect
         id: collect
-        timeout-minutes: 155
+        timeout-minutes: 245
         env:
           GITHUB_TOKEN: ${{ github.token }}
           URLHAUS_AUTH_KEY: ${{ secrets.URLHAUS_AUTH_KEY }}
           BOOTSTRAP: ${{ inputs.bootstrap }}
         run: |
-          args=(-policy policy -work work -timeout 150m)
+          args=(-policy policy -work work -timeout 240m)
           # The first run reads Wikidata on that day, whatever the date.
           if [ "$BOOTSTRAP" = true ]; then args+=(-all); fi
           bin/similaire-harvest collect "${args[@]}"

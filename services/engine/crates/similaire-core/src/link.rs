@@ -92,7 +92,19 @@ pub(crate) fn normalize_path(path: &str) -> String {
 }
 
 fn is_download(decoded_path: &str) -> bool {
-    let lower = decoded_path.trim_end_matches('/').to_lowercase();
+    // A server reads `setup.exe;v=1` as `setup.exe` (a path parameter), and Windows drops dots and spaces at the end of a
+    // name, so `setup.exe.` and `setup.exe%20` are the same file. Every segment is cut before the extension is looked at.
+    let cleaned: Vec<&str> = decoded_path
+        .split('/')
+        .map(|segment| {
+            segment
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(['.', ' '])
+        })
+        .collect();
+    let lower = cleaned.join("/").trim_end_matches('/').to_lowercase();
     DOWNLOAD_EXTENSIONS.iter().any(|ext| {
         lower
             .strip_suffix(ext)

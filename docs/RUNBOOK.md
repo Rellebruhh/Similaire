@@ -22,7 +22,7 @@ sleep 10                                                    # the run needs a fe
 gh run watch --exit-status "$(gh run list --workflow harvest.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId')"
 ```
 
-You see three jobs. `harvest` takes one to two hours (the GitHub search is the longest part, 3 hours is the limit), `publish` and `alert` a few minutes. The run page shows a summary with counts, the names of sources and the names of reasons. It never shows an app's name or link.
+You see three jobs. `harvest` takes one to two hours (the GitHub search is the longest part: `collect` stops itself at 4 hours, the job at 5), `publish` and `alert` a few minutes. The run page shows a summary with counts, the names of sources and the names of reasons. It never shows an app's name or link.
 
 It worked when the release exists, is signed and is today's:
 
@@ -92,6 +92,8 @@ gh release edit OLD_TAG --latest
 ```
 
 Worked when `curl -sL https://github.com/Rellebruhh/Similaire/releases/latest/download/manifest.json | jq .generated_at` shows the older date. The next run reads that release as "the last catalog". If GitHub refuses on an immutable release, write down what it says here and what you did instead.
+
+The apps that were released since that catalog are new to the next run, so they start their 30 days again. Expect a doubted source in that run (Wikidata's apps come back as a flood): look at it as in 3, and run once with `big_change`.
 
 ## 5. Stop everything
 
