@@ -3,10 +3,12 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -361,6 +363,44 @@ func TestLaunchSiteStateSurvivesALaterFailure(t *testing.T) {
 	}
 	if o.has("candidates.ndjson") {
 		t.Error("files were written")
+	}
+}
+
+// A site with thousands of pages ends most of its readings with an error: its time is up, or a few pages failed. What it
+// read until then is kept, or it would be asked for the same newest pages every day and never get to the others.
+func TestLaunchSiteStateSurvivesAReadingThatEndsWithAnError(t *testing.T) {
+	w := goodWorld(t)
+	paths := map[string]string{"/p/modeinspect": "2026-12-25T10:00:00Z"}
+	for i := 0; i < 7; i++ {
+		paths[fmt.Sprintf("/p/broken%d", i)] = fmt.Sprintf("2026-12-1%dT10:00:00Z", i)
+	}
+	w.peerSite(t, paths, "/p/modeinspect")
+	var mu sync.Mutex
+	asked := map[string]int{}
+	w.extra = map[string]http.HandlerFunc{peerHost: func(rw http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked[r.URL.Path]++
+		mu.Unlock()
+		w.serveSite(rw, r)
+	}}
+	policy := policyDir(t, []string{"homebrew", "github", "peerpush", "hackernews"}, nil, nil)
+	work := t.TempDir()
+	// The first day reads the good page, the second takes it from the state.
+	for day, want := range []int{1, 0} {
+		clear(asked)
+		o := w.run(policy, work, nil)
+		if o.err != nil {
+			t.Fatal(o.err, o.out)
+		}
+		if !strings.Contains(o.file(t, "skipped.json"), "peerpush") {
+			t.Fatalf("day %d: the reading should end with an error", day+1)
+		}
+		if got := asked["/p/modeinspect"]; got != want {
+			t.Errorf("day %d: the good page was asked for %d times, want %d", day+1, got, want)
+		}
+		if !strings.Contains(o.file(t, "candidates.ndjson"), "https://"+peerHost+"/p/modeinspect") {
+			t.Errorf("day %d: the good page is not listed", day+1)
+		}
 	}
 }
 
