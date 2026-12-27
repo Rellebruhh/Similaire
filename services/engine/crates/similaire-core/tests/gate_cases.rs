@@ -89,7 +89,7 @@ fn known(case: &Case) -> Known {
 #[test]
 fn every_gate_case_is_decided_as_written() {
     let f = fixture();
-    assert_eq!(f.cases.len(), 88);
+    assert_eq!(f.cases.len(), 94);
     for case in &f.cases {
         let got = judge(&case.candidates, &known(case), &f.policy, &f.threats, f.now);
         assert_eq!(got.reasons, case.expect, "{}", case.name);

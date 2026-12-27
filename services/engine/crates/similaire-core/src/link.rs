@@ -100,6 +100,41 @@ fn is_download(decoded_path: &str) -> bool {
     })
 }
 
+/// How many segments of the path are the project, where it is known where the project ends: on `github.com` after the
+/// owner and the repo, and on the hosts of `project_shape` after the whole project (on GitLab only when its own `-/`
+/// pages begin, because groups nest and nothing else says where the project ends). A link that stops short of a whole
+/// project has none.
+fn project_end(host: &str, segments: &[&str], shape: Option<&Project>) -> Option<usize> {
+    if host == "github.com" {
+        return (segments.len() >= 2).then_some(2);
+    }
+    let project = shape.filter(|p| p.full)?;
+    let known = !GITLAB_HOSTS.contains(&host) || project.take < segments.len();
+    known.then_some(project.take)
+}
+
+/// Whether the path names a file to download.
+///
+/// Where the end of the project is known, only what comes after the project counts: a repo may be called `monly.apk`,
+/// and the page of that repo is no file. A project name that has an escaped slash in it could smuggle a path in, so
+/// then the whole path counts, as it does on every other host.
+fn names_a_download(host: &str, path: &str, normal: &[&str], shape: Option<&Project>) -> bool {
+    let raw: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let after_project = project_end(host, normal, shape)
+        .filter(|end| {
+            raw.get(..*end).is_some_and(|project| {
+                project
+                    .iter()
+                    .all(|s| !percent_decode(s).contains(['/', '\\']))
+            })
+        })
+        .and_then(|end| raw.get(end..));
+    match after_project {
+        Some(rest) => is_download(&percent_decode(&rest.join("/"))),
+        None => is_download(&percent_decode(path)),
+    }
+}
+
 /// The characters `schema/app.schema.json` allows after the host in `key` and `url`.
 pub(crate) fn schema_path_char(c: char) -> bool {
     matches!(c, '!' | '#'..=';' | '=' | '?'..='[' | ']'..='~')
@@ -249,10 +284,13 @@ pub fn parse_link(raw: &str, blocked: &[String]) -> Result<Link, BadLink> {
     }
 
     let path = url.path();
-    if is_download(&percent_decode(path)) {
+    let normal = normalize_path(path);
+    let trimmed = normal.trim_end_matches('/');
+    let normal_segments: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+    let shape = project_shape(host, &normal_segments);
+    if names_a_download(host, path, &normal_segments, shape.as_ref()) {
         return Err(BadLink);
     }
-    let normal = normalize_path(path);
     let target = format!("{host}{normal}").to_lowercase();
     if blocked
         .iter()
@@ -271,9 +309,6 @@ pub fn parse_link(raw: &str, blocked: &[String]) -> Result<Link, BadLink> {
     });
     let suffix = query.map(|q| format!("?{q}")).unwrap_or_default();
 
-    let trimmed = normal.trim_end_matches('/');
-    let normal_segments: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
-    let shape = project_shape(host, &normal_segments);
     let key = if host == "github.com" {
         github_key(trimmed)
     } else if let Some(project) = shape.as_ref() {
@@ -457,6 +492,93 @@ mod tests {
             "https://play.google.com/store/apps/details?id=org.one"
         );
         assert_eq!(ok("https://www.good.example/").host, "good.example");
+    }
+
+    #[test]
+    fn a_project_named_like_a_file_is_not_a_download() {
+        for (raw, key) in [
+            (
+                "https://github.com/owner/monly.apk",
+                "github.com/owner/monly.apk",
+            ),
+            (
+                "https://github.com/Owner/Monly.APK",
+                "github.com/owner/monly.apk",
+            ),
+            (
+                "https://github.com/o/app.AppImage",
+                "github.com/o/app.appimage",
+            ),
+            ("https://github.com/o/setup.exe/", "github.com/o/setup.exe"),
+            ("https://github.com/o/r.zip/releases", "github.com/o/r.zip"),
+            (
+                "https://github.com/o/r.apk?tab=readme#top",
+                "github.com/o/r.apk",
+            ),
+            ("https://github.com/o/x.apk/issues/4", "github.com/o/x.apk"),
+            ("https://github.com/o/r%2Eapk", "github.com/o/r.apk"),
+            (
+                "https://codeberg.org/o/monly.apk",
+                "codeberg.org/o/monly.apk",
+            ),
+            (
+                "https://bitbucket.org/o/tool.exe/src",
+                "bitbucket.org/o/tool.exe",
+            ),
+            (
+                "https://gitlab.com/g/sub/tool.apk/-/issues",
+                "gitlab.com/g/sub/tool.apk",
+            ),
+            (
+                "https://huggingface.co/spaces/o/demo.zip",
+                "huggingface.co/spaces/o/demo.zip",
+            ),
+            (
+                "https://sourceforge.net/projects/tool.exe/",
+                "sourceforge.net/projects/tool.exe",
+            ),
+        ] {
+            assert_eq!(
+                parse_link(raw, &[]).map(|l| l.key),
+                Ok(key.to_owned()),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_below_a_project_is_still_a_download() {
+        for raw in [
+            "https://github.com/o/r/releases/download/v1/x.apk",
+            "https://github.com/o/x.apk/releases/download/v1/y.apk",
+            "https://github.com/o/r/blob/main/setup.exe",
+            "https://github.com/o/r/archive/refs/heads/main.zip",
+            "https://github.com/o/r/releases/download/v1/x.ap%6B",
+            "https://github.com/o/r.apk/raw/main/x.AppImage",
+            // The project name can't smuggle a path in with an escaped slash.
+            "https://github.com/o/r%2Freleases%2Fdownload%2Fx.apk",
+            "https://github.com/o%2Fx.apk",
+            // Nor can a name without a project.
+            "https://github.com/x.exe",
+            "https://codeberg.org/o/r.apk/raw/branch/main/x.exe",
+            "https://codeberg.org/x.exe",
+            "https://huggingface.co/spaces/o/n.zip/resolve/main/x.exe",
+            "https://huggingface.co/o/model/resolve/main/x.zip",
+            "https://gitlab.com/g/p/-/releases/x.exe",
+            "https://gitlab.com/g/p/-/archive/main/p.zip",
+            // Where nothing says where the project ends, nothing is a project.
+            "https://gitlab.com/g/p/raw/master/x.exe",
+            "https://gitlab.com/g/tool.apk",
+            // Every other host.
+            "https://good.example/monly.apk",
+            "https://good.example/o/monly.apk",
+            "https://o.github.io/monly.apk",
+            "https://raw.githubusercontent.com/o/r/main/x.apk",
+            "https://gist.github.com/o/monly.apk",
+            "https://www.github.com.evil.example/o/monly.apk",
+        ] {
+            assert!(parse_link(raw, &[]).is_err(), "{raw}");
+        }
     }
 
     #[test]
