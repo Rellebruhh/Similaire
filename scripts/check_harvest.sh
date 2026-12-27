@@ -48,7 +48,16 @@ awk '
   /^    shell: bash *$/ && !in_jobs { strict = 1; next }
   /shell:/ && !/^ *#/ { fail("a shell other than the one for the whole file: bash, which stops at the first error") }
   /^jobs:/ { in_jobs = 1 }
-  in_jobs && /^  [a-z-]+:/ { end_step(); step_kind = ""; job = $1; sub(/:$/, "", job); step = ""; sname = ""; in_run = 0; rel = 0; in_path = 0 }
+  in_jobs && /^  [a-z-]+:/ { end_step(); step_kind = ""; job = $1; sub(/:$/, "", job); step = ""; sname = ""; in_run = 0; rel = 0; in_path = 0; in_perm = 0; jobs_seen[job] = 1; dl = 0 }
+  # what a job may do: the lines of its own permissions block, who it waits for, and when it runs
+  in_perm && /[^ ]/ && !/^ *#/ { match($0, /^ */); if (RLENGTH <= 4) in_perm = 0 }
+  in_perm && /[^ ]/ && !/^ *#/ { p = $0; sub(/^ */, "", p); perms[job] = perms[job] (perms[job] == "" ? "" : "; ") p }
+  in_jobs && /^    permissions:/ { in_perm = 1; has_perms[job] = 1 }
+  in_jobs && /^    needs:/ { needs[job] = $0 }
+  in_jobs && /^    if:/ { job_if[job] = $0 }
+  # the job alert only downloads the report, and nothing else
+  job == "alert" && /^      - uses: actions\/download-artifact@/ { dl = 1 }
+  job == "alert" && dl && /^          name:/ { if ($2 == "report") alert_report = 1; else fail("the alert job downloads an artifact other than report: " $2); dl = 0 }
   /^      - / {
     end_step()
     step = ""; in_run = 0; rel = 0; in_path = 0; sname = ""; step_kind = ""; step_line = NR
@@ -96,7 +105,7 @@ awk '
   /github\.token|github\[|GITHUB_TOKEN/ && !/^ *#/ {
     if (sname != "Get the last catalog" && sname != "Collect" && sname != "Release") fail("the token in a step that does not need it (" sname ")")
   }
-  job == "harvest" && /: *(write|admin)/ && !/^ *#/ { fail("harvest must not have a write permission") }
+  (job == "harvest" || job == "alert") && /: *(write|admin)/ && !/^ *#/ { fail(job " must not have a write permission") }
   /similaire-harvest verify/ && !/^ *#/ && !/-feeds policy\/feeds\.json/ { fail("verify without -feeds policy/feeds.json") }
   /work\/threats/ && !/^ *#/ { fail("work/threats is named outside a comment: the malware list must stay on the runner") }
   /gh release create/ { rel = 1 }
@@ -127,6 +136,18 @@ awk '
     if (!triggers) miss("there is no line on: (without quotes), so the triggers can not be checked")
     if (!strict) miss("defaults.run.shell must be bash, which stops a script at the first error")
     if (!main_from_ref) miss("the plan step must decide main from the ref (refs/heads/main)")
+    # the third job turns the run red when a person has to look, after the catalog was published or not
+    if (!("alert" in jobs_seen)) miss("the alert job is missing: nobody is told when a store goes quiet")
+    else {
+      if (needs["alert"] !~ /^    needs: \[harvest, publish\] *$/) miss("the alert job must wait for harvest and publish (needs: [harvest, publish])")
+      if (job_if["alert"] !~ /^    if: \$\{\{ always\(\) && needs\.harvest\.result == .success. \}\} *$/) miss("the alert job must run when harvest succeeded, whatever publish did (if: ${{ always() && needs.harvest.result == 'success' }})")
+      if (perms["alert"] != "contents: read") miss("the alert job must have the permission contents: read and no other")
+      if ("alert" in environment) miss("the alert job must not run in an environment")
+      if (!alert_report) miss("the alert job must download the artifact report")
+    }
+    # publish must not wait for the alert, and the alert must not be a reason for the harvest to wait
+    if (needs["publish"] !~ /^    needs: harvest *$/) miss("the publish job must wait for harvest and nothing else")
+    if (needs["harvest"] != "") miss("the harvest job must not wait for any job")
     exit bad
   }
 ' "$file" || bad=1

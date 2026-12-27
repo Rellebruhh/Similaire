@@ -4,10 +4,11 @@ For maintainers in a hurry. Every command runs from a clone of this repo, with `
 
 ## What runs
 
-`.github/workflows/harvest.yml` runs every day at 03:17 UTC and can be started by hand. Two jobs:
+`.github/workflows/harvest.yml` runs every day at 03:17 UTC and can be started by hand. Three jobs:
 
 - **harvest** reads the sources, judges every app and builds the catalog. It can't write anything to the repo.
 - **publish** signs the four files and creates the release `catalog-YYYY-MM-DD-RUNNUMBER`, marked latest. It runs on `main` only, in the environment `catalog`, and only when the run is the daily one or was started with `publish`.
+- **alert** reads the report when `harvest` succeeded, whatever `publish` did, and turns the run red when a person has to look (see "The run is red but a catalog was published"). It can only read. It does not hold `publish` back: the catalog is out first. A run that publishes nothing (a try-run on a branch) has it too, as a rehearsal.
 
 If anything fails, nothing is published and the last catalog stays up. Look at the run, fix the cause, run it again.
 
@@ -21,7 +22,7 @@ sleep 10                                                    # the run needs a fe
 gh run watch --exit-status "$(gh run list --workflow harvest.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId')"
 ```
 
-You see two jobs. `harvest` takes one to two hours (the GitHub search is the longest part, 3 hours is the limit), `publish` a few minutes. The run page shows a summary with counts, the names of sources and the names of reasons. It never shows an app's name or link.
+You see three jobs. `harvest` takes one to two hours (the GitHub search is the longest part, 3 hours is the limit), `publish` and `alert` a few minutes. The run page shows a summary with counts, the names of sources and the names of reasons. It never shows an app's name or link.
 
 It worked when the release exists, is signed and is today's:
 
@@ -105,6 +106,14 @@ Worked when `gh workflow list --all` shows `harvest` as `disabled_manually`. The
 **A false alarm** (an app is held and shouldn't be): add `KEY DATE` to `policy/allow.txt`, where `DATE` is the day you looked at it (`2027-01-05`), merge, run with `publish`. It clears the holds `too_new`, `owner_too_new`, `lure_text`, `hidden_text`, `lookalike_host` and `delisted` (a takedown from that day or before). It never clears a live threat listing, a bad link, `deny.txt` or a repo that is gone. When a threat list was wrong about a whole host, the keys of all its apps are in `report.json` (`jq '.held[] | select(.reasons | index("threat_listed")) | .key' report.json`), and the fix is the host in `policy/shared_hosts.txt`.
 
 **A repo is missing although it should be listed.** Its stars may look bought: `jq '.bought_stars' report.json` names every repo that the search is not believed for (the summary of the run shows how many). An honest repo can be caught by chance, when it was created within three hours of a farm and has about the same stars. A line `github.com/owner/repo` in `policy/allow.txt` ends it. An app that is in the catalog and more than a year old is never taken out this way.
+
+**The run is red but a catalog was published.** The `alert` job failed, after the catalog was out, so that GitHub mails you. It says which of three things happened. The summary of the run and `gh run download RUN_ID --name report` have the numbers.
+
+- *Doubted sources.* A store lost more of its apps than a store does in a day, and the run kept all of them, so what the store took down stays listed. Look at the store: has it changed its format or dropped apps for real? Real: run once with `big_change` (3). A broken format: the source is skipped from the next day on, and the next point holds.
+- *A source that lists everything it has was skipped for more than 3 days, or never read.* Its apps stay listed from the last catalog, and what it takes down is not seen. The log of the `Collect` step says why, with the host and no address. Fix the reader, or pause the source in `policy/sources.json` (`paused`) and say why. One bad day never raises this alarm.
+- *Apps left today because a threat list names them (`threat_listed`).* A takedown is remembered for good, so somebody has to look whether the list was right: `jq '.left_apps[] | select(.reasons | index("threat_listed")) | .key' report.json`. Right: nothing to do, the run is red once. Wrong (a community list can name a real app, ArduPilot on Phishing.Database was one): the fix is the host in `policy/shared_hosts.txt`, or `KEY DATE` in `policy/allow.txt` as under "A false alarm".
+
+The run turns green again by itself on the next day on which none of the three is true.
 
 **The run says "There is no catalog yet".** It started before the first catalog was published. Run it once by hand with `bootstrap` and `publish`. `bootstrap` is refused as soon as any release has a tag that starts with `catalog-`, whichever one is marked latest: starting from nothing would forget every takedown. If every catalog is truly lost, the takedowns in `delisted.ndjson` are lost with them: put the keys you remember in `policy/deny.txt` before the first run, and ask the architect how to start over.
 

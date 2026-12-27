@@ -146,6 +146,7 @@ func runCollect(args []string, out io.Writer, env collectEnv) (err error) {
 	if err != nil {
 		return err
 	}
+	before := readLastRead(filepath.Join(c.work, lastReadFile), c.now)
 
 	// The threat lists come first: a missing key or a broken list stops the run within a minute, not after hours of
 	// reading other people's sites.
@@ -199,6 +200,8 @@ func runCollect(args []string, out io.Writer, env collectEnv) (err error) {
 	}
 
 	files := outputs{
+		lastRead:   before,
+		readNow:    updatedLastRead(before, results, c.now),
 		candidates: cands,
 		results:    results,
 		lists:      res,

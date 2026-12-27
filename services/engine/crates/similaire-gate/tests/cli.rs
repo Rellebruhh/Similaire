@@ -95,7 +95,7 @@ impl World {
         world.write("work/answered.json", "[]");
         world.write(
             "work/skipped.json",
-            r#"[{"source":"wikidata","reason":"HTTP 500 from query.wikidata.org"}]"#,
+            r#"[{"source":"wikidata","reason":"HTTP 500 from query.wikidata.org","since":null}]"#,
         );
         world.write("work/gone_pages.txt", "");
         world.write("work/threats/domains.txt", "listed.example\n");
@@ -878,18 +878,57 @@ fn skipped_sources_are_sorted_in_the_report() {
     let world = World::new();
     world.write(
         "work/skipped.json",
-        r#"[{"source":"wikidata","reason":"b"},{"source":"flathub","reason":"z"},{"source":"flathub","reason":"a"}]"#,
+        r#"[{"source":"wikidata","reason":"b","since":null},{"source":"flathub","reason":"z","since":"2026-12-20T00:00:00Z"},{"source":"flathub","reason":"a","since":null}]"#,
     );
     assert_eq!(code(&world.run(&[])), 0);
     let skipped = report(&world)["skipped"].clone();
     assert_eq!(
         skipped,
         serde_json::json!([
-            {"source":"flathub","reason":"a"},
-            {"source":"flathub","reason":"z"},
-            {"source":"wikidata","reason":"b"}
+            {"source":"flathub","reason":"a","since":null},
+            {"source":"flathub","reason":"z","since":"2026-12-20T00:00:00Z"},
+            {"source":"wikidata","reason":"b","since":null}
         ])
     );
+}
+
+// The last full reading of a skipped source is how a person is told that a store has been quiet for days (the job alert
+// of the workflow reads it from report.json). It has to be there, and it has to be a time or null.
+#[test]
+fn a_skipped_source_names_its_last_full_reading() {
+    let world = World::new();
+    world.write(
+        "work/skipped.json",
+        r#"[{"source":"wikidata","reason":"b","since":"2026-12-22T03:17:00+01:00"}]"#,
+    );
+    assert_eq!(code(&world.run(&[])), 0);
+    // Whole seconds and UTC, as everything else the gate writes.
+    assert_eq!(
+        report(&world)["skipped"][0]["since"],
+        "2026-12-22T02:17:00Z"
+    );
+}
+
+#[test]
+fn a_skipped_line_without_since_is_refused() {
+    for skipped in [
+        r#"[{"source":"wikidata","reason":"b"}]"#,
+        r#"[{"source":"wikidata","reason":"b","since":"yesterday"}]"#,
+        r#"[{"source":"wikidata","reason":"b","since":5}]"#,
+        r#"[{"source":"wikidata","reason":"b","since":null,"more":1}]"#,
+    ] {
+        let world = World::new();
+        world.write("work/skipped.json", skipped);
+        let before = world.written();
+        let output = world.run(&[]);
+        assert_eq!(code(&output), 2, "{skipped}");
+        assert_eq!(world.written(), before, "{skipped}");
+        assert!(
+            text(&output.stderr).contains("skipped.json: is not a list of {source, reason, since}"),
+            "{}",
+            text(&output.stderr)
+        );
+    }
 }
 
 // --- a stop writes nothing ----------------------------------------------------------------------------------------------
