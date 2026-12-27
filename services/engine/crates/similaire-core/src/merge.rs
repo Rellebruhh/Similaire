@@ -791,11 +791,14 @@ fn flooded_sources(decisions: &[(String, Decision)], policy: &Policy) -> BTreeMa
         .collect()
 }
 
-/// The waiting list after today: who starts, who goes on, who is published, forgotten or taken down.
+/// The waiting list after today: who starts, who goes on, who is published, forgotten or taken down. A published app
+/// leaves the list only when the last catalog already has it: a catalog that was built and never released must not
+/// make the apps in it start their wait again.
 fn update_waiting(
     waiting: &BTreeMap<String, Waiting>,
     decisions: &[(String, Decision)],
     leavers: Vec<(String, Waiting)>,
+    previous_keys: &HashSet<&str>,
     policy: &Policy,
     delisted: &BTreeMap<String, Delisted>,
     now: Timestamp,
@@ -804,7 +807,11 @@ fn update_waiting(
     for (key, decision) in decisions {
         let reasons = &decision.judged.reasons;
         if decision.is_published() {
-            out.remove(key);
+            if previous_keys.contains(key.as_str()) {
+                out.remove(key);
+            } else if let Some(w) = out.get_mut(key) {
+                w.last_seen = now;
+            }
         } else if reasons.contains(&Reason::TooNew) {
             out.entry(key.clone())
                 .and_modify(|w| w.last_seen = now)
@@ -1120,9 +1127,17 @@ pub fn build(
         });
     }
     let leavers = leavers_that_wait(&left, &stored, policy, &threats, &gone_pages, now);
-    let waiting = update_waiting(&waiting, &decisions, leavers, policy, &takedowns.lines, now);
-
     let previous_keys: HashSet<&str> = previous.iter().map(|e| e.key.as_str()).collect();
+    let waiting = update_waiting(
+        &waiting,
+        &decisions,
+        leavers,
+        &previous_keys,
+        policy,
+        &takedowns.lines,
+        now,
+    );
+
     let new = entries
         .iter()
         .filter(|e| !previous_keys.contains(e.key.as_str()))

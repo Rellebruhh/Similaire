@@ -317,11 +317,51 @@ fn a_waiting_app_is_remembered() {
         let at = now() + SignedDuration::from_secs(later);
         let out = build(again, &p, threats(&p, &Lists::default()), at).unwrap();
         assert_eq!(out.entries.len(), usize::from(published), "{later}");
-        assert_eq!(out.waiting.contains_key("good.example"), !published);
+        // It stays on the list after its wait, until a catalog that holds it is the last one.
+        assert!(out.waiting.contains_key("good.example"), "{later}");
         if published {
             assert_eq!(out.entries[0].first_seen_at, now());
+            assert_eq!(out.waiting["good.example"].first_seen, now());
         }
     }
+}
+
+#[test]
+fn a_published_app_leaves_the_waiting_list_only_when_the_last_catalog_has_it() {
+    let p = policy();
+    let candidate = || undated("hackernews", "https://good.example");
+    let day0 = go(run(vec![candidate()], vec![]));
+    let old = Run {
+        candidates: vec![candidate()],
+        waiting: day0.waiting.clone(),
+        ..Run::default()
+    };
+    let at = now() + SignedDuration::from_secs(30 * DAY);
+    let d30 = build(old, &p, threats(&p, &Lists::default()), at).unwrap();
+    assert_eq!(d30.entries.len(), 1);
+    assert!(d30.waiting.contains_key("good.example"));
+    // The release never appears: the next day reads the same last catalog and the same list, and the app still comes out
+    // with its first day.
+    let retry = Run {
+        candidates: vec![candidate()],
+        waiting: d30.waiting.clone(),
+        ..Run::default()
+    };
+    let at = now() + SignedDuration::from_secs(31 * DAY);
+    let d31 = build(retry, &p, threats(&p, &Lists::default()), at).unwrap();
+    assert_eq!(d31.entries.len(), 1);
+    assert_eq!(d31.entries[0].first_seen_at, now());
+    // A release with it appears: the app leaves the list the day after.
+    let released = Run {
+        candidates: vec![candidate()],
+        previous: d31.entries.clone(),
+        waiting: d31.waiting.clone(),
+        ..Run::default()
+    };
+    let at = now() + SignedDuration::from_secs(32 * DAY);
+    let d32 = build(released, &p, threats(&p, &Lists::default()), at).unwrap();
+    assert_eq!(d32.entries.len(), 1);
+    assert!(!d32.waiting.contains_key("good.example"));
 }
 
 #[test]
@@ -1567,7 +1607,8 @@ fn apps_whose_wait_ends_are_not_a_flood() {
     };
     let out = go(r);
     assert_eq!(out.entries.len(), 5000);
-    assert!(out.waiting.is_empty());
+    // No catalog has them yet, so they stay on the list until one does.
+    assert_eq!(out.waiting.len(), 5000);
     assert!(out.doubted.is_empty());
 }
 
@@ -2601,7 +2642,8 @@ fn a_store_that_drops_an_app_it_does_not_vouch_for_costs_it_no_time() {
     let d1 = at(r, &p, &Lists::default(), 1);
     assert!(keys(&d1).contains("good.example"));
     assert_eq!(entry(&d1, "good.example").first_seen_at, days_ago(200));
-    assert!(!d1.waiting.contains_key("good.example"));
+    // It stays on the list until a catalog that holds it is the last one.
+    assert!(d1.waiting.contains_key("good.example"));
 }
 
 #[test]

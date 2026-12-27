@@ -1,6 +1,6 @@
 //! What the run says about itself: `report.json` for the maintainers, and counts for the log.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 
 use jiff::Timestamp;
@@ -62,6 +62,17 @@ struct HeldApp<'a> {
     reasons: Vec<Reason>,
 }
 
+/// The apps that are still waiting. An app that finished its wait stays on the list until a catalog that has it is the
+/// last one, but it is in today's catalog and no longer waits.
+fn waiting_count(outcome: &Outcome) -> usize {
+    let published: HashSet<&str> = outcome.entries.iter().map(|e| e.key.as_str()).collect();
+    outcome
+        .waiting
+        .keys()
+        .filter(|key| !published.contains(key.as_str()))
+        .count()
+}
+
 /// `report.json`. Every list is sorted, so the same input gives the same bytes.
 pub fn report_text(
     outcome: &Outcome,
@@ -76,7 +87,7 @@ pub fn report_text(
         published: outcome.entries.len(),
         new: outcome.new,
         left: outcome.left.len(),
-        waiting: outcome.waiting.len(),
+        waiting: waiting_count(outcome),
         waiting_state_missing,
         sources: outcome
             .sources
@@ -133,7 +144,7 @@ pub fn summary(outcome: &Outcome, previous: usize, skipped: usize) -> String {
     let _ = writeln!(text, "published {}", outcome.entries.len());
     let _ = writeln!(text, "new {}", outcome.new);
     let _ = writeln!(text, "left {}", outcome.left.len());
-    let _ = writeln!(text, "waiting {}", outcome.waiting.len());
+    let _ = writeln!(text, "waiting {}", waiting_count(outcome));
     let _ = writeln!(text, "delisted {}", outcome.delisted.len());
     let _ = writeln!(text, "skipped {skipped}");
     for (name, c) in &outcome.sources {
