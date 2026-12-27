@@ -130,14 +130,34 @@ impl World {
     }
 
     fn command(&self, extra: &[&str]) -> Command {
+        self.command_at(NOW, extra)
+    }
+
+    fn command_at(&self, now: &str, extra: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_similaire-gate"));
         command
             .args(["--policy", self.path("policy").to_str().unwrap()])
             .args(["--work", self.path("work").to_str().unwrap()])
             .args(["--out", self.path("out").to_str().unwrap()])
-            .args(["--now", NOW])
+            .args(["--now", now])
             .args(extra);
         command
+    }
+
+    fn run_at(&self, now: &str, extra: &[&str]) -> Output {
+        self.command_at(now, extra).output().unwrap()
+    }
+
+    /// What this run wrote becomes what the next run reads as the last catalog: the release did appear.
+    fn publish_last_run(&self) {
+        self.write(
+            "work/previous/catalog.ndjson",
+            &self.read("out/catalog.ndjson").unwrap(),
+        );
+        self.write(
+            "work/previous/delisted.ndjson",
+            &self.read("out/delisted.ndjson").unwrap(),
+        );
     }
 
     fn run(&self, extra: &[&str]) -> Output {
@@ -492,17 +512,65 @@ fn previous_delisted_keeps_an_app_down() {
     );
 }
 
+const FINISHED: &str = "{\"key\":\"young.example\",\"first_seen\":\"2026-11-01T00:00:00Z\",\"last_seen\":\"2026-12-24T00:00:00Z\"}\n";
+
 #[test]
 fn the_waiting_list_of_the_last_run_lets_an_app_out_after_its_wait() {
     let world = World::new();
-    world.write(
-        "work/state/waiting.ndjson",
-        "{\"key\":\"young.example\",\"first_seen\":\"2026-11-01T00:00:00Z\",\"last_seen\":\"2026-12-24T00:00:00Z\"}\n",
-    );
+    world.write("work/state/waiting.ndjson", FINISHED);
     assert_eq!(code(&world.run(&[])), 0);
     assert!(catalog_keys(&world).contains(&"young.example".to_owned()));
-    assert_eq!(world.read("work/state/waiting.ndjson").unwrap(), "");
     assert_eq!(report(&world)["waiting_state_missing"], false);
+    // No catalog has it yet, so it stays on the list with its old day: the wait is not lost if the release never appears.
+    let waiting = json_lines(&world, "work/state/waiting.ndjson");
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0]["key"], "young.example");
+    assert_eq!(waiting[0]["first_seen"], "2026-11-01T00:00:00Z");
+    assert_eq!(waiting[0]["last_seen"], NOW);
+    // It is in today's catalog, so the report doesn't count it as waiting.
+    assert_eq!(report(&world)["waiting"], 0);
+    assert!(text(&world.run(&[]).stdout).contains("waiting 0"));
+}
+
+#[test]
+fn a_catalog_that_was_never_published_costs_no_app_its_wait() {
+    let world = World::new();
+    world.write("work/state/waiting.ndjson", FINISHED);
+    assert_eq!(code(&world.run(&[])), 0);
+    // The release never appears: the next day reads the same last catalog and the list of the first run.
+    assert_eq!(code(&world.run_at("2026-12-26T10:00:00Z", &[])), 0);
+    assert!(catalog_keys(&world).contains(&"young.example".to_owned()));
+    let entry = json_lines(&world, "out/catalog.ndjson")
+        .into_iter()
+        .find(|e| e["key"] == "young.example")
+        .unwrap();
+    assert_eq!(entry["first_seen_at"], "2026-11-01T00:00:00Z");
+    assert_eq!(report(&world)["waiting"], 0);
+}
+
+#[test]
+fn an_app_leaves_the_waiting_list_the_day_after_a_catalog_with_it_is_the_last_one() {
+    let world = World::new();
+    world.write("work/state/waiting.ndjson", FINISHED);
+    assert_eq!(code(&world.run(&[])), 0);
+    world.publish_last_run();
+    assert_eq!(code(&world.run_at("2026-12-26T10:00:00Z", &[])), 0);
+    assert!(catalog_keys(&world).contains(&"young.example".to_owned()));
+    assert_eq!(world.read("work/state/waiting.ndjson").unwrap(), "");
+}
+
+#[test]
+fn an_app_that_is_taken_down_meanwhile_does_not_come_back_through_the_waiting_list() {
+    let world = World::new();
+    world.write("work/state/waiting.ndjson", FINISHED);
+    assert_eq!(code(&world.run(&[])), 0);
+    // The release never appears, and the maintainers deny the app the day after.
+    world.write("policy/deny.txt", "young.example\n");
+    assert_eq!(code(&world.run_at("2026-12-26T10:00:00Z", &[])), 0);
+    assert!(!catalog_keys(&world).contains(&"young.example".to_owned()));
+    assert_eq!(world.read("work/state/waiting.ndjson").unwrap(), "");
+    let delisted = json_lines(&world, "out/delisted.ndjson");
+    assert!(delisted.iter().any(|d| d["key"] == "young.example"));
 }
 
 #[test]
@@ -645,6 +713,33 @@ fn shared_hosts_txt_keeps_one_bad_page_from_condemning_the_rest_of_its_host() {
             !published,
             "{list:?}"
         );
+    }
+}
+
+#[test]
+fn shared_hosts_txt_names_the_hosts_that_held_good_apps_in_the_first_real_run() {
+    // Anyone can publish a note under app.simplenote.com, and URLhaus holds one mistaken report of a page of
+    // docs.github.com. A listing of another page there must not condemn the app next to it.
+    for (app, listed) in [
+        (
+            "https://app.simplenote.com/p/good",
+            "https://app.simplenote.com/p/evil\n",
+        ),
+        (
+            "https://docs.github.com/en/copilot/good",
+            "https://docs.github.com/en/evil\n",
+        ),
+    ] {
+        let world = world_with_listing("Good", app);
+        world.write("work/threats/urls.txt", listed);
+        let keys = catalog_with_list(&world, "shared_hosts.txt", None);
+        let key = app.trim_start_matches("https://").to_owned();
+        assert!(keys.contains(&key), "{app} is held by a page next to it");
+        // The same run without the list of shared hosts holds it, so the test sees the file at work.
+        let world = world_with_listing("Good", app);
+        world.write("work/threats/urls.txt", listed);
+        let keys = catalog_with_list(&world, "shared_hosts.txt", Some("# nobody\n"));
+        assert!(!keys.contains(&key), "{app} is published without the list");
     }
 }
 
